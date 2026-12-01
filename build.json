@@ -1,0 +1,24 @@
+{
+  "name": "Roam Suite: graph-doctor",
+  "version": "1.0.0",
+  "main": "extension.js",
+  "sourceCommit": "5748c9c48c4531a86b2e4f522ca65847a807452f",
+  "dirty": false,
+  "sha256": "040740536ffed232304d38b84f8c400518b696497d214a5139bc015a60e103b7",
+  "bytes": 76261,
+  "inputs": [
+    "packages/core/src/v2/model.ts",
+    "packages/core/src/v2/runtime.tsx",
+    "packages/core/src/v2/ui.tsx",
+    "packages/graph-doctor/src/data.ts",
+    "packages/graph-doctor/src/doctor.tsx",
+    "packages/graph-doctor/src/index.tsx",
+    "packages/graph-doctor/src/model.ts",
+    "packages/graph-health/src/analyze.ts",
+    "packages/knowledge/src/references.ts",
+    "roam-global:@blueprintjs/core",
+    "roam-global:react",
+    "roam-global:react-dom",
+    "roam-global:react/jsx-runtime"
+  ]
+}
