@@ -4,9 +4,9 @@
 
 ![图谱医生](docs/media/hero.webp)
 
-**▶ 观看演示视频**（图谱医生从 0:09 开始）：[https://youtu.be/okO9m1eRYTY?t=9](https://youtu.be/okO9m1eRYTY?t=9)
+**▶ 观看演示视频**（图谱医生从 0:09 开始）：[https://youtu.be/vDhtrSnn0U4?t=9](https://youtu.be/vDhtrSnn0U4?t=9)
 
-[![Roam Suite 1.1 演示](docs/media/video-thumbnail.webp)](https://youtu.be/okO9m1eRYTY?t=9)
+[![Roam Suite 1.1 演示](docs/media/video-thumbnail.webp)](https://youtu.be/vDhtrSnn0U4?t=9)
 
 [English](README.md)
 

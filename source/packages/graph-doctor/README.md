@@ -4,9 +4,9 @@
 
 ![Graph Doctor](docs/media/hero.webp)
 
-**▶ Watch the walkthrough** (Graph Doctor starts at 0:09): [https://youtu.be/okO9m1eRYTY?t=9](https://youtu.be/okO9m1eRYTY?t=9)
+**▶ Watch the walkthrough** (Graph Doctor starts at 0:09): [https://youtu.be/vDhtrSnn0U4?t=9](https://youtu.be/vDhtrSnn0U4?t=9)
 
-[![Roam Suite 1.1 walkthrough](docs/media/video-thumbnail.webp)](https://youtu.be/okO9m1eRYTY?t=9)
+[![Roam Suite 1.1 walkthrough](docs/media/video-thumbnail.webp)](https://youtu.be/vDhtrSnn0U4?t=9)
 
 [简体中文说明](README.zh-CN.md)
 
