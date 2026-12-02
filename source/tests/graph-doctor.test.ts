@@ -74,3 +74,91 @@ test('tag inventory counts #tag uses and flags spelling variants', () => {
   const dups = duplicateGroups(pages, new Map([['p00000001', 3]]));
   assert.deepEqual(tagInventory(blocks, pages, dups).map(t => [t.title, t.uses, t.variantOf ?? null]), [['design', 2], ['Design', 1, 'design']].map(([a, b, c]) => [a, b, c ?? null]));
 });
+
+test('unlinked mentions: plain-text titles and known aliases, never inside links, code, URLs or the page itself', async () => {
+  const { mentionTerms, unlinkedMentions } = await import('../packages/graph-doctor/src/model.ts');
+  const pages = [page('p00000001', 'Customer Interview'), page('p00000002', 'Zettelkasten'), page('p00000003', 'Go'), page('p00000004', 'December 1st, 2026')];
+  const blocks = [
+    { uid: 'b00000001', text: 'Plan the next customer interview with Mia', pageUid: 'x' },
+    { uid: 'b00000002', text: 'Already linked [[Customer Interview]] and customer interview again', pageUid: 'x' },
+    { uid: 'b00000003', text: 'My slip-box is growing; see `customer interview` and https://x.com/customer-interview', pageUid: 'x' },
+    { uid: 'b00000004', text: 'Use the [slip-box]([[Zettelkasten]]) method', pageUid: 'x' },
+    { uid: 'b00000005', text: 'customer interviews are great', pageUid: 'x' },
+    { uid: 'b00000006', text: 'Customer Interview notes on its own page', pageUid: 'p00000001' },
+    { uid: 'b00000007', text: 'Go go go', pageUid: 'x' },
+  ];
+  const terms = mentionTerms(pages, blocks, new Map([['p00000001', 3], ['p00000002', 1], ['p00000003', 9]]));
+  assert.deepEqual([...terms.keys()].sort(), ['customer interview', 'slip-box', 'zettelkasten']);
+  const found = unlinkedMentions(blocks, terms);
+  assert.deepEqual(found.map(m => [m.blockUid, m.text, m.title]), [
+    ['b00000001', 'customer interview', 'Customer Interview'],
+    ['b00000003', 'slip-box', 'Zettelkasten'],
+  ]);
+});
+
+test('linking mentions keeps the written text as an alias when it differs from the title', async () => {
+  const { linkMentionChanges } = await import('../packages/graph-doctor/src/model.ts');
+  const changes = linkMentionChanges([
+    { blockUid: 'b00000001', before: 'Plan the customer interview and the Zettelkasten', start: 9, end: 27, text: 'customer interview', title: 'Customer Interview', pageUid: 'p1' },
+    { blockUid: 'b00000001', before: 'Plan the customer interview and the Zettelkasten', start: 36, end: 48, text: 'Zettelkasten', title: 'Zettelkasten', pageUid: 'p2' },
+  ]);
+  assert.deepEqual(changes, [{ kind: 'update', uid: 'b00000001', before: 'Plan the customer interview and the Zettelkasten', after: 'Plan the [customer interview]([[Customer Interview]]) and the [[Zettelkasten]]' }]);
+});
+
+test('oversized and empty unreferenced pages are found; journals and protected pages are not', async () => {
+  const { oversizedPages, emptyUnreferenced } = await import('../packages/graph-doctor/src/model.ts');
+  const pages = [page('p00000001', 'Big'), page('p00000002', 'Lonely'), page('p00000003', 'December 1st, 2026'), page('p00000004', 'Used')];
+  const blocks = Array.from({ length: 5 }, (_, i) => ({ uid: `b0000000${i}`, text: 'x'.repeat(10), pageUid: 'p00000001' }));
+  assert.deepEqual(oversizedPages(pages, blocks, { blocks: 4, chars: 1000 }).map(p => [p.title, p.blocks]), [['Big', 5]]);
+  assert.deepEqual(emptyUnreferenced(pages, blocks, new Map([['p00000004', 2]])).map(p => p.title), ['Lonely']);
+});
+
+test('spelling guard suggests the established page for a new variant', async () => {
+  const { guardMatch } = await import('../packages/graph-doctor/src/model.ts');
+  const pages = [page('p00000001', 'Meeting'), page('p00000002', 'meetings'), page('p00000003', 'Project')];
+  assert.equal(guardMatch(page('p00000002', 'meetings'), pages, new Map([['p00000001', 7]]))?.title, 'Meeting');
+  assert.equal(guardMatch(page('p00000009', 'Projects'), [...pages, page('p00000009', 'Projects')], new Map())?.title, 'Project');
+  assert.equal(guardMatch(page('p00000003', 'Project'), pages, new Map()), null);
+});
+
+test('score history keeps one entry per day and the newest 120 days', async () => {
+  const { pushHistory } = await import('../packages/graph-doctor/src/model.ts');
+  const day = 86_400_000, t0 = Date.UTC(2026, 10, 1, 9);
+  let h = pushHistory([], { at: t0, score: 80, certain: 10 });
+  h = pushHistory(h, { at: t0 + 3_600_000, score: 85, certain: 6 });
+  h = pushHistory(h, { at: t0 + day, score: 90, certain: 4 });
+  assert.deepEqual(h.map(e => e.score), [85, 90]);
+  for (let i = 2; i < 200; i++) h = pushHistory(h, { at: t0 + i * day, score: 90, certain: 4 });
+  assert.equal(h.length, 120);
+});
+
+test('snippets render references as parts, never as raw markup (seen in Roam: rows showed ((uid)))', async () => {
+  const { snippetParts } = await import('../packages/graph-doctor/src/model.ts');
+  assert.deepEqual(snippetParts('See the summary in ((dmgone001)) — **today** with [[Mia]] #design', 'dmgone001'), [
+    { kind: 'text', text: 'See the summary in ' }, { kind: 'broken', text: 'dmgone001' }, { kind: 'text', text: ' — ' }, { kind: 'bold', text: 'today' },
+    { kind: 'text', text: ' with ' }, { kind: 'page', text: 'Mia' }, { kind: 'text', text: ' ' }, { kind: 'tag', text: 'design' },
+  ]);
+  assert.deepEqual(snippetParts('Health [[[TEST] Empty]]'), [{ kind: 'text', text: 'Health ' }, { kind: 'page', text: '[TEST] Empty' }]);
+  assert.deepEqual(snippetParts('{{[[TODO]]}} ship ((abcdefghi))'), [{ kind: 'task', text: 'TODO' }, { kind: 'text', text: ' ship ' }, { kind: 'block', text: 'abcdefghi' }]);
+});
+
+test('mention terms skip attribute names, tag-only pages, symbols and namespace or hyphen fragments (seen in Roam: noisy list)', async () => {
+  const { mentionTerms, unlinkedMentions } = await import('../packages/graph-doctor/src/model.ts');
+  const pages = [page('p00000001', 'Type'), page('p00000002', 'feedback'), page('p00000003', '972:'), page('p00000004', 'Demo'), page('p00000005', 'Nimbus'), page('p00000006', 'Design'), page('p00000007', 'roadmap')];
+  const blocks = [
+    { uid: 'b00000001', text: 'Type:: [[Demo]] #feedback [[972:]] [[Nimbus]] [[Design]] [[roadmap]]', pageUid: 'x' },
+    { uid: 'b00000009', text: 'the roadmap slipped', pageUid: 'x' },
+    { uid: 'b00000002', text: 'Type here to test; more feedback; demo-focus-21 and a demo; see Atlas/Design', pageUid: 'x' },
+    { uid: 'b00000003', text: 'Project Nimbus is our side project. The Demo went well.', pageUid: 'x' },
+  ];
+  const refs = new Map(pages.map(p => [p.uid, 2]));
+  const terms = mentionTerms(pages, blocks, refs);
+  assert.deepEqual([...terms.values()].map(t => t.title).sort(), ['Demo', 'Design', 'Nimbus']);
+  assert.deepEqual(unlinkedMentions(blocks, terms).map(m => [m.blockUid, m.text]), [['b00000003', 'Nimbus'], ['b00000003', 'Demo']]);
+});
+
+test('mention quotes read as prose, not markup', async () => {
+  const { readable } = await import('../packages/graph-doctor/src/model.ts');
+  assert.equal(readable('{{[[DONE]]}} Reply to [[Mia]] about **beta** #engineering ((abcdefghi))'), '☑ Reply to Mia about beta #engineering ↗');
+  assert.equal(readable('Open the **'), 'Open the ');
+});

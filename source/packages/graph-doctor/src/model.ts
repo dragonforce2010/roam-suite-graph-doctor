@@ -2,7 +2,7 @@
 // Pure functions; Roam reads/writes happen in index.tsx.
 import type { GraphBlock, GraphPage } from '../../core/src/types.ts';
 import type { Change } from '../../core/src/v2/model.ts';
-import { extractReferences } from '../../knowledge/src/references.ts';
+import { extractReferences, maskNonReferences } from '../../knowledge/src/references.ts';
 import { BUILTIN_PAGES, isJournal } from '../../graph-health/src/analyze.ts';
 import type { HealthReport } from '../../graph-health/src/analyze.ts';
 
@@ -144,3 +144,151 @@ export function tagInventory(blocks: readonly GraphBlock[], pages: readonly Grap
     .map(([title, n]) => ({ title, uid: byTitle.get(title)!.uid, uses: n, variantOf: variantOf.get(title) }))
     .sort((a, b) => b.uses - a.uses || a.title.localeCompare(b.title));
 }
+
+// ---- 1.1: unlinked mentions, page hygiene, spelling guard, history, snippets ----
+
+export interface MentionTerm { pageUid: string; title: string; alias: boolean; exact: boolean }
+const word = /[\p{L}\p{N}]+/gu;
+const firstWord = (s: string) => (s.match(/[\p{L}\p{N}]+/u)?.[0] ?? '').toLowerCase();
+const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+const joins = (c: string | undefined) => !!c && (isWordChar(c) || /[-/_.@]/.test(c));
+
+/**
+ * Search terms per page: titles that are linked as pages somewhere (not only used as #tags or attribute
+ * names), plus alias texts already written for them. One-word titles must match their exact case,
+ * so "Demo" the project is not found in "a demo" (seen in Roam: noisy list).
+ */
+export function mentionTerms(pages: readonly GraphPage[], blocks: readonly GraphBlock[], referenceCount: ReadonlyMap<string, number>, ignored: (title: string) => boolean = () => false): Map<string, MentionTerm> {
+  const terms = new Map<string, MentionTerm>();
+  const byTitle = new Map(pages.map(p => [p.title, p]));
+  const attributes = new Set<string>(), linked = new Set<string>();
+  const aliasRe = /\[([^\]\n]{3,60})\]\(\[\[([^\]]+)\]\]\)/g;
+  for (const b of blocks) {
+    if (b.text.includes('::')) for (const m of b.text.matchAll(/(?:^|\n)\s*([^:\n`]+?)::/g)) attributes.add(m[1].trim());
+    if (b.text.includes('[[')) for (const r of extractReferences(b.text)) if (r.kind === 'page') linked.add(r.value);
+    if (b.text.includes('](')) for (const m of b.text.matchAll(aliasRe)) linked.add(m[2]);
+  }
+  // A one-word, all-lowercase title ("roadmap", "feedback") is a category, not a name worth linking in prose.
+  const usable = (t: string) => t.trim().length >= 4 && /\p{L}/u.test(t) && !BUILTIN_PAGES.has(t) && !isJournal(t) && !ignored(t) && !attributes.has(t) && linked.has(t) && !(!/\s/.test(t.trim()) && t === t.toLowerCase());
+  for (const p of pages) if ((referenceCount.get(p.uid) ?? 0) > 0 && usable(p.title)) terms.set(p.title.toLowerCase(), { pageUid: p.uid, title: p.title, alias: false, exact: !/\s/.test(p.title.trim()) });
+  for (const b of blocks) {
+    if (!b.text.includes('](')) continue;
+    for (const m of b.text.matchAll(aliasRe)) {
+      const target = byTitle.get(m[2]); const key = m[1].trim().toLowerCase();
+      if (target && key !== target.title.toLowerCase() && !terms.has(key) && usable(target.title) && firstWord(key)) terms.set(key, { pageUid: target.uid, title: target.title, alias: true, exact: false });
+    }
+  }
+  return terms;
+}
+
+export interface Mention { blockUid: string; before: string; start: number; end: number; text: string; title: string; pageUid: string }
+
+/** Plain-text occurrences of a term outside links, tags, code and URLs, in blocks that do not already link the page. */
+export function unlinkedMentions(blocks: readonly GraphBlock[], terms: ReadonlyMap<string, MentionTerm>, limit = 2000): Mention[] {
+  const byFirst = new Map<string, string[]>();
+  for (const key of terms.keys()) { const f = firstWord(key); if (f) byFirst.set(f, [...(byFirst.get(f) ?? []), key]); }
+  const out: Mention[] = [];
+  for (const b of blocks) {
+    if (out.length >= limit) break;
+    const lower = b.text.toLowerCase();
+    let masked: boolean[] | null = null, linked: Set<string> | null = null;
+    const seen = new Set<string>();
+    for (const w of lower.matchAll(word)) {
+      const keys = byFirst.get(w[0]); if (!keys) continue;
+      for (const key of keys) {
+        const start = w.index!, end = start + key.length;
+        if (!lower.startsWith(key, start) || joins(b.text[end]) || joins(b.text[start - 1])) continue;
+        const term = terms.get(key)!;
+        if (term.exact && b.text.slice(start, end) !== term.title) continue;
+        if (term.pageUid === b.pageUid || seen.has(term.pageUid)) continue;
+        if (!masked) masked = maskOf(b.text);
+        if (masked.slice(start, end).some(Boolean)) continue;
+        if (!linked) linked = new Set(extractReferences(b.text).filter(r => r.kind !== 'block').map(r => r.value).concat([...b.text.matchAll(/\]\(\[\[([^\]]+)\]\]\)/g)].map(m => m[1])));
+        if (linked.has(term.title)) continue;
+        seen.add(term.pageUid);
+        out.push({ blockUid: b.uid, before: b.text, start, end, text: b.text.slice(start, end), title: term.title, pageUid: term.pageUid });
+      }
+    }
+  }
+  return out;
+}
+
+function maskOf(text: string): boolean[] {
+  const visible = maskNonReferences(text);
+  const m = Array.from(text, (_, i) => visible[i] !== text[i]);
+  const cover = (a: number, z: number) => { for (let i = a; i < z; i++) m[i] = true; };
+  for (const r of extractReferences(text)) cover(r.start, r.end);
+  for (const x of text.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+|\{\{[^}]*\}\}|[^\s:]+::/g)) cover(x.index!, x.index! + x[0].length);
+  return m;
+}
+
+/** One update per block; the written text stays visible as an alias when its case differs from the title. */
+export function linkMentionChanges(mentions: readonly Mention[]): Change[] {
+  const byBlock = new Map<string, Mention[]>();
+  for (const m of mentions) byBlock.set(m.blockUid, [...(byBlock.get(m.blockUid) ?? []), m]);
+  return [...byBlock].map(([uid, list]) => {
+    let after = list[0].before;
+    for (const m of [...list].sort((a, b) => b.start - a.start)) after = after.slice(0, m.start) + (m.text === m.title ? `[[${m.title}]]` : `[${m.text}]([[${m.title}]])`) + after.slice(m.end);
+    return { kind: 'update', uid, before: list[0].before, after } as Change;
+  });
+}
+
+export interface PageSize { uid: string; title: string; blocks: number; chars: number }
+export function oversizedPages(pages: readonly GraphPage[], blocks: readonly GraphBlock[], limits = { blocks: 400, chars: 40_000 }): PageSize[] {
+  const size = new Map<string, { blocks: number; chars: number }>();
+  for (const b of blocks) { if (!b.pageUid) continue; const s = size.get(b.pageUid) ?? { blocks: 0, chars: 0 }; s.blocks++; s.chars += b.text.length; size.set(b.pageUid, s); }
+  return pages.flatMap(p => { const s = size.get(p.uid); return s && (s.blocks > limits.blocks || s.chars > limits.chars) && !isJournal(p.title) ? [{ uid: p.uid, title: p.title, ...s }] : []; })
+    .sort((a, b) => b.blocks - a.blocks);
+}
+
+/** Pages with no blocks, no references and no namespace children: leftovers from renames and typos. */
+export function emptyUnreferenced(pages: readonly GraphPage[], blocks: readonly GraphBlock[], referenceCount: ReadonlyMap<string, number>, ignored: (title: string) => boolean = () => false): GraphPage[] {
+  const withBlocks = new Set(blocks.map(b => b.pageUid));
+  const parents = new Set(pages.flatMap(p => p.title.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))));
+  return pages.filter(p => !withBlocks.has(p.uid) && !(referenceCount.get(p.uid) ?? 0) && !isJournal(p.title) && !BUILTIN_PAGES.has(p.title) && !parents.has(p.title) && !ignored(p.title) && !p.title.startsWith('roam/'));
+}
+
+/** The established page a newly created variant probably meant. */
+export function guardMatch(created: GraphPage, pages: readonly GraphPage[], referenceCount: ReadonlyMap<string, number>): GraphPage | null {
+  if (BUILTIN_PAGES.has(created.title) || isJournal(created.title)) return null;
+  const key = variantKey(created.title); if (key.length < 3) return null;
+  const refs = (p: GraphPage) => referenceCount.get(p.uid) ?? 0;
+  return pages.filter(p => p.uid !== created.uid && p.title !== created.title && variantKey(p.title) === key && !isJournal(p.title))
+    .sort((a, b) => refs(b) - refs(a) || a.title.length - b.title.length)[0] ?? null;
+}
+
+export interface HistoryEntry { at: number; score: number; certain: number }
+/** One entry per (UTC) day, newest 120 days. */
+export function pushHistory(list: readonly HistoryEntry[], entry: HistoryEntry): HistoryEntry[] {
+  const day = (t: number) => Math.floor(t / 86_400_000);
+  return [...list.filter(e => day(e.at) !== day(entry.at)), entry].sort((a, b) => a.at - b.at).slice(-120);
+}
+
+export type SnippetPart = { kind: 'text' | 'page' | 'tag' | 'block' | 'broken' | 'bold' | 'task'; text: string };
+/** Block text as display parts, so rows never show raw `((uid))` or `[[ ]]` markup. */
+export function snippetParts(text: string, broken?: string): SnippetPart[] {
+  const out: SnippetPart[] = [];
+  const re = /\{\{\s*(?:\[\[)?(TODO|DONE)(?:\]\])?\s*\}\}|\(\(([\w-]{9})\)\)|#\[\[([^\]]+)\]\]|\[([^\]\n]+)\]\(\[\[[^\]]+\]\]\)|\[\[((?:[^[\]]|\[[^[\]]*\])+)\]\]|#([^\s#\[\](),.;:!?"']+)|\*\*([^*\n]+)\*\*/g;
+  let cursor = 0;
+  const push = (p: SnippetPart) => { const last = out[out.length - 1]; if (p.kind === 'text' && last?.kind === 'text') last.text += p.text; else if (p.text) out.push(p); };
+  for (const m of text.matchAll(re)) {
+    if (m[6] && m.index! > 0 && !/[\s(]/.test(text[m.index! - 1])) continue;
+    push({ kind: 'text', text: text.slice(cursor, m.index) });
+    if (m[1]) push({ kind: 'task', text: m[1] });
+    else if (m[2]) push({ kind: m[2] === broken ? 'broken' : 'block', text: m[2] });
+    else if (m[3] || m[6]) push({ kind: 'tag', text: m[3] ?? m[6] });
+    else if (m[4]) push({ kind: 'page', text: m[4] });
+    else if (m[5]) push({ kind: 'page', text: m[5] });
+    else if (m[7]) push({ kind: 'bold', text: m[7] });
+    cursor = m.index! + m[0].length;
+  }
+  push({ kind: 'text', text: text.slice(cursor) });
+  return out;
+}
+
+/** Roam markup flattened for quotes: tasks as glyphs, links as their text, block refs as ↗. */
+export const readable = (text: string) => text
+  .replace(/\{\{\s*(?:\[\[)?(TODO|DONE)(?:\]\])?\s*\}\}/g, (_, s) => (s === 'DONE' ? '☑' : '☐'))
+  .replace(/\[([^\]\n]+)\]\(\[\[[^\]]+\]\]\)/g, '$1').replace(/#\[\[([^\]]+)\]\]/g, '#$1').replace(/\[\[([^\]]+)\]\]/g, '$1')
+  .replace(/\(\([\w-]{9}\)\)/g, '↗').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\^\^([^^]+)\^\^/g, '$1').replace(/__([^_]+)__/g, '$1')
+  .replace(/\[\[|\]\]|\{\{|\}\}|\(\(|\)\)|\*\*|\^\^/g, '').replace(/\s+/g, ' ');

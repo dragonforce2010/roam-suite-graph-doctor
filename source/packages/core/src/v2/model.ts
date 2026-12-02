@@ -113,3 +113,32 @@ export function uidFromBlockId(id: string | null | undefined): string | null {
   const m = /([\w-]{9})$/.exec(id ?? '');
   return m ? m[1] : null;
 }
+
+/** `1 reference`, `2 references`: English counts that read naturally. */
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** First opaque, saturated colour (the theme's link colour); null keeps the built-in accent. */
+export function pickAccent(colors: readonly string[]): string | null {
+  for (const c of colors) {
+    const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+%?))?\s*\)/.exec(c);
+    if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) continue;
+    const [r, g, b] = [m[1], m[2], m[3]].map(Number);
+    if (Math.max(r, g, b) - Math.min(r, g, b) >= 40) return c;
+  }
+  return null;
+}
+
+export type SampleBlock = string | { text: string; children?: SampleBlock[] };
+export interface SampleStep { uid: string; parent: string; order: number; string: string }
+
+/** Sample page outline → block creates in dependency order (parents before children). */
+export function sampleSteps(pageUid: string, blocks: readonly SampleBlock[], uid: () => string): SampleStep[] {
+  const out: SampleStep[] = [];
+  const walk = (list: readonly SampleBlock[], parent: string) => list.forEach((b, order) => {
+    const node = typeof b === 'string' ? { text: b } : b;
+    const step = { uid: uid(), parent, order, string: node.text }; out.push(step);
+    if (node.children?.length) walk(node.children, step.uid);
+  });
+  walk(blocks, pageUid);
+  return out;
+}

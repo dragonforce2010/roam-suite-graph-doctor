@@ -5,9 +5,10 @@ import React from 'react';
 import ReactDOM from 'react-dom';
 import { Classes, Position, Toaster } from '@blueprintjs/core';
 import type { IToaster, Intent } from '@blueprintjs/core';
-import { blockCount, componentArgs, CONFIRM_THRESHOLD, expandRestores, inverse, isDarkBackground, pushRecord, uidFromBlockId } from './model.ts';
-import type { BlockSnapshot, Change, ChangeRecord } from './model.ts';
-import { ChangePreview, Dock, v2Css } from './ui.tsx';
+import { blockCount, componentArgs, CONFIRM_THRESHOLD, expandRestores, inverse, isDarkBackground, luminance, pickAccent, pushRecord, sampleSteps, uidFromBlockId } from './model.ts';
+import type { BlockSnapshot, Change, ChangeRecord, SampleBlock } from './model.ts';
+import { Boundary, ChangePreview, Dock, ShortcutSheet, v2Css } from './ui.tsx';
+import type { Shortcut } from './ui.tsx';
 
 type Api = any;
 export interface Settings { get<T>(key: string, fallback: T): T; set(key: string, value: unknown): Promise<void> }
@@ -23,11 +24,18 @@ export interface Ctx {
   topbar(icon: string, zh: string, en: string, run: (anchor: HTMLElement) => unknown): HTMLElement | null;
   inline(name: string, Component: React.ComponentType<InlineProps>, options?: { inline?: boolean }): void;
   mainView(viewId: string, Component: React.ComponentType<{ ctx: Ctx; args: unknown[] }>): (...args: unknown[]) => void;
-  dock(dockId: string, title: () => string, Component: React.ComponentType<{ ctx: Ctx; close: () => void }>): { open(): void; close(): void; isOpen(): boolean };
+  dock(dockId: string, title: () => string, Component: React.ComponentType<{ ctx: Ctx; close: () => void }>, options?: { mini?: React.ComponentType<{ ctx: Ctx }>; size?: { w: number; h: number } }): { open(): void; close(): void; isOpen(): boolean };
+  /** Small chips under a page title (problems, actions); the component renders null when there is nothing to say. */
+  pageChips(Component: React.ComponentType<{ ctx: Ctx; pageUid: string; title: string }>): void;
+  /** Creates (once) and opens a sample page made only of fictional content; removable with `removeSamples`. */
+  sample(title: string, blocks: readonly SampleBlock[], alsoRemove?: readonly string[]): Promise<string>;
+  removeSamples(): Promise<number>;
+  /** Registers a shortcut sheet; returns a function that opens it (also bound to the palette). */
+  shortcuts(items: readonly Shortcut[]): () => void;
   mount(host: HTMLElement, node: React.ReactNode): () => void;
   /** Opens a page or block; closes a component view first, which otherwise keeps the main window (seen in Roam). */
   navigate(uid: string, sidebar?: boolean): Promise<void>;
-  toast(message: string, intent?: Intent): void;
+  toast(message: string, intent?: Intent, action?: { text: string; icon?: string; onClick(): void }, timeout?: number): void;
   dark(): boolean;
   writes: SafeWrites;
 }
@@ -69,11 +77,23 @@ export function defineExtension(def: ExtensionDefinition) {
         const chain = [document.querySelector('.roam-body-main'), document.querySelector('.roam-app'), document.querySelector('.roam-main'), document.body, document.documentElement].filter(Boolean) as Element[];
         return isDarkBackground(chain.map(el => getComputedStyle(el).backgroundColor));
       };
+      // Tokens that follow the active Roam theme (Roam Studio, Power Themes...): text, surface and accent.
+      const themeStyle = document.createElement('style'); themeStyle.id = `${def.prefix}-theme`; document.head.append(themeStyle); dispose(() => themeStyle.remove());
+      let themeKey = '';
       const applyTheme = () => {
         darkNow = readDark();
         const source = document.querySelector('.roam-body-main') ?? document.body;
         const fg = getComputedStyle(source).color;
-        for (const r of roots) { r.classList.toggle(Classes.DARK, darkNow); r.style.setProperty('--rs2-fg', fg); }
+        const surfaces = [document.querySelector('.roam-body-main'), document.querySelector('.roam-app'), document.body].filter(Boolean).map(el => getComputedStyle(el as Element).backgroundColor);
+        const surface = surfaces.find(c => luminance(c) !== null && (luminance(c)! < 0.2) === darkNow);
+        const link = document.querySelector('.roam-body-main .rm-page-ref--link, .roam-body-main a:not(.bp3-button)');
+        const accent = pickAccent([link ? getComputedStyle(link).color : '']);
+        const key = `${darkNow}|${fg}|${surface}|${accent}`;
+        if (key !== themeKey) {
+          themeKey = key;
+          themeStyle.textContent = `.${def.prefix}-root.rs2-ui,.${def.prefix}-root .rs2-ui{--rs2-fg:${fg};--rs-fg:${fg}${surface ? `;--rs-surface:${surface}` : ''}${accent ? `;--rs-accent:${accent}` : ''}}`;
+        }
+        for (const r of roots) r.classList.toggle(Classes.DARK, darkNow);
       };
       const themeObserver = new MutationObserver(() => applyTheme());
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
@@ -81,11 +101,12 @@ export function defineExtension(def: ExtensionDefinition) {
       const themeTimer = window.setInterval(applyTheme, 2500);
       dispose(() => { themeObserver.disconnect(); clearInterval(themeTimer); });
       applyTheme();
-      const root = (cls: string) => { const el = document.createElement('div'); el.className = `${def.prefix}-root ${cls}`; roots.add(el); applyTheme(); return el; };
+      const root = (cls: string) => { const el = document.createElement('div'); el.className = `${def.prefix}-root rs2-ui ${cls}`; roots.add(el); applyTheme(); return el; };
 
       const mount = (host: HTMLElement, node: React.ReactNode) => {
         const r = (ReactDOM as any).createRoot ? (ReactDOM as any).createRoot(host) : null;
-        if (r) r.render(node); else (ReactDOM as any).render(node, host);
+        const safe = <Boundary t={t} compact={host.style.display === 'inline'}>{node}</Boundary>;
+        if (r) r.render(safe); else (ReactDOM as any).render(safe, host);
         let done = false;
         const off = () => { if (done) return; done = true; try { r ? r.unmount() : (ReactDOM as any).unmountComponentAtNode(host); } catch { /* already gone */ } };
         dispose(off);
@@ -114,6 +135,8 @@ export function defineExtension(def: ExtensionDefinition) {
           case 'create-page': await api.data.page.create({ page: { uid: c.uid, title: c.title } }); break;
         }
       };
+      // Pages this suite creates itself (undo, samples) are announced so guards do not react to them.
+      const ownPages = (changes: readonly Change[]) => { const titles = changes.flatMap(c => (c.kind === 'create-page' ? [c.title] : [])); if (titles.length) document.dispatchEvent(new CustomEvent('rs2:own-pages', { detail: titles })); };
       const writes: SafeWrites = {
         log: () => settings.get<ChangeRecord[]>(logKey, []),
         snapshot,
@@ -121,6 +144,7 @@ export function defineExtension(def: ExtensionDefinition) {
           const record: ChangeRecord = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, label: labelText, at: Date.now(), changes };
           // Log first: if the tab dies mid-way, the record still describes what may have run.
           await settings.set(logKey, pushRecord(writes.log(), record));
+          ownPages(changes);
           for (const c of changes) await run(c);
           return record;
         },
@@ -142,6 +166,7 @@ export function defineExtension(def: ExtensionDefinition) {
           const deleted = new Map<string, BlockSnapshot>();
           for (const c of record.changes) if (c.kind === 'delete') deleted.set(c.snapshot.uid, c.snapshot);
           let undone = 0, conflicts = 0;
+          ownPages(inverse(record.changes));
           for (const c of expandRestores(inverse(record.changes), deleted)) {
             if (c.kind === 'update') {
               const now = api.pull('[:block/string]', [':block/uid', c.uid])?.[':block/string'];
@@ -165,9 +190,9 @@ export function defineExtension(def: ExtensionDefinition) {
           if (api.pull('[:node/title]', [':block/uid', uid])?.[':node/title']) await api.ui.mainWindow.openPage({ page: { uid } });
           else await api.ui.mainWindow.openBlock({ block: { uid } });
         },
-        toast(message, intent = 'none') {
+        toast(message, intent = 'none', action, timeout) {
           if (!toaster) { const host = root(`${def.prefix}-toaster`); document.body.append(host); toaster = Toaster.create({ position: Position.BOTTOM_RIGHT, maxToasts: 3 }, host); }
-          toaster.show({ message, intent, timeout: 5000 });
+          toaster.show({ message, intent, timeout: timeout ?? (action ? 12000 : 5000), action: action ? { text: action.text, icon: action.icon as any, onClick: action.onClick } : undefined });
         },
         palette(zh, en, fn) { const l = label(zh, en); api.ui.commandPalette.addCommand({ label: l, callback: guard(fn) }); dispose(() => api.ui.commandPalette.removeCommand({ label: l })); },
         slash(zh, en, fn) {
@@ -246,23 +271,76 @@ export function defineExtension(def: ExtensionDefinition) {
             const [dark, setDark] = React.useState(darkNow);
             React.useEffect(() => { const timer = window.setInterval(() => setDark(darkNow), 1000); return () => clearInterval(timer); }, []);
             const args = Array.isArray(props?.args) ? props.args : [];
-            return <div className={`${def.prefix}-root ${def.prefix}-main${dark ? ` ${Classes.DARK}` : ''}`}><Component ctx={ctx} args={args} /></div>;
+            return <div className={`${def.prefix}-root rs2-ui ${def.prefix}-main${dark ? ` ${Classes.DARK}` : ''}`}><Boundary t={t}><Component ctx={ctx} args={args} /></Boundary></div>;
           };
           api.ui.mainWindow.registerComponent(full, View);
           dispose(() => { try { api.ui.mainWindow.unregisterComponent(full); } catch { /* older Roam */ } });
           return (...args: unknown[]) => api.ui.mainWindow.openComponent(full, { args });
         },
-        dock(dockId, title, Component) {
+        dock(dockId, title, Component, options = {}) {
           let host: HTMLElement | null = null, off: (() => void) | null = null;
-          const state = () => settings.get<{ x: number; y: number; w: number; h: number; collapsed: boolean }>(`dock-${dockId}`, { x: -1, y: -1, w: 420, h: 360, collapsed: false });
+          const state = () => settings.get<{ x: number; y: number; w: number; h: number; collapsed: boolean }>(`dock-${dockId}`, { x: -1, y: -1, w: options.size?.w ?? 420, h: Math.min(options.size?.h ?? 360, window.innerHeight - 120), collapsed: false });
           const close = () => { off?.(); off = null; host?.remove(); if (host) roots.delete(host); host = null; };
           const open = () => {
             if (host) return;
             host = root(`${def.prefix}-dock`); document.body.append(host);
-            off = mount(host, <Dock title={title} initial={state()} t={t} onChange={s => void settings.set(`dock-${dockId}`, s)} onClose={close}><Component ctx={ctx} close={close} /></Dock>);
+            const Mini = options.mini;
+            off = mount(host, <Dock title={title} initial={state()} t={t} mini={Mini ? <Mini ctx={ctx} /> : undefined} onChange={s => void settings.set(`dock-${dockId}`, s)} onClose={close}><Component ctx={ctx} close={close} /></Dock>);
           };
           dispose(close);
           return { open, close, isOpen: () => !!host };
+        },
+        pageChips(Component) {
+          const mounted = new Map<HTMLElement, () => void>();
+          const scan = () => {
+            for (const h1 of document.querySelectorAll<HTMLElement>('.roam-article .rm-title-display')) {
+              const title = h1.textContent?.trim() ?? '';
+              const prev = h1.dataset[`rs2${def.prefix}`];
+              if (prev === title) continue;
+              mounted.get(h1)?.(); mounted.delete(h1);
+              const pageUid = api.pull('[:block/uid]', [':node/title', title])?.[':block/uid'];
+              h1.dataset[`rs2${def.prefix}`] = title;
+              if (!pageUid) continue;
+              const host = root(`rs2-page-chips ${def.prefix}-chips`);
+              const anchor = h1.closest('.rm-title-display-container') ?? h1;
+              anchor.after(host);
+              const off = mount(host, <Component ctx={ctx} pageUid={pageUid} title={title} />);
+              mounted.set(h1, () => { off(); host.remove(); roots.delete(host); delete h1.dataset[`rs2${def.prefix}`]; });
+            }
+            for (const [h1, off] of mounted) if (!h1.isConnected) { off(); mounted.delete(h1); }
+          };
+          const observer = new MutationObserver(() => scan());
+          observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+          scan();
+          dispose(() => { observer.disconnect(); for (const off of mounted.values()) off(); mounted.clear(); });
+        },
+        async sample(title, blocks, alsoRemove = []) {
+          const existing = api.pull('[:block/uid]', [':node/title', title])?.[':block/uid'];
+          if (existing) { await ctx.navigate(existing); return existing; }
+          document.dispatchEvent(new CustomEvent('rs2:own-pages', { detail: [title, ...alsoRemove] }));
+          const pageUid = api.util.generateUID();
+          await api.data.page.create({ page: { title, uid: pageUid } });
+          for (const step of sampleSteps(pageUid, blocks, () => api.util.generateUID())) await api.data.block.create({ location: { 'parent-uid': step.parent, order: step.order }, block: { uid: step.uid, string: step.string } });
+          const extra = alsoRemove.map(t => api.pull('[:block/uid]', [':node/title', t])?.[':block/uid']).filter(Boolean) as string[];
+          await settings.set('samples', [...new Set([...settings.get<string[]>('samples', []), pageUid, ...extra])]);
+          await ctx.navigate(pageUid);
+          return pageUid;
+        },
+        async removeSamples() {
+          const list = settings.get<string[]>('samples', []);
+          let n = 0;
+          for (const uid of list) if (api.pull('[:block/uid]', [':block/uid', uid])) { await api.data.page.delete({ page: { uid } }); n++; }
+          await settings.set('samples', []);
+          return n;
+        },
+        shortcuts(items) {
+          const open = () => {
+            const host = root('rs2-overlay-host'); document.body.append(host);
+            const close = () => { off(); host.remove(); roots.delete(host); };
+            const off = mount(host, <ShortcutSheet t={t} title={t(`${def.title[0].replace(/^Roam Suite：/, '')} · 快捷键`, `${def.title[1].replace(/^Roam Suite: /, '')} · Keyboard shortcuts`)} items={items} onClose={close} />);
+          };
+          ctx.palette('快捷键一览', 'Keyboard shortcuts', open);
+          return open;
         },
       };
 

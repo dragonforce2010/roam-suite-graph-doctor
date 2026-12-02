@@ -1,60 +1,69 @@
 # Roam Suite: Graph Doctor
 
-**Find what quietly broke in your [Roam Research](https://roamresearch.com) graph — duplicate spellings, deleted block references, empty linked pages — and fix it with a preview and one-click undo.**
+**Keep your [Roam Research](https://roamresearch.com) graph healthy where you write: problems show up under the page title, fixes are previewed as a diff, and every change can be undone.**
 
 ![Graph Doctor](docs/media/hero.webp)
 
-**▶ Watch the 1:28 walkthrough on YouTube** (this extension starts at 0:07): [https://youtu.be/9U-l6uJ6n90?t=7](https://youtu.be/9U-l6uJ6n90?t=7)
+**▶ Watch the walkthrough** (Graph Doctor starts at 0:09): [https://youtu.be/okO9m1eRYTY?t=9](https://youtu.be/okO9m1eRYTY?t=9)
 
-[![Roam Suite 1.0 walkthrough](docs/media/video-thumbnail.webp)](https://youtu.be/9U-l6uJ6n90?t=7)
+[![Roam Suite 1.1 walkthrough](docs/media/video-thumbnail.webp)](https://youtu.be/okO9m1eRYTY?t=9)
 
 [简体中文说明](README.zh-CN.md)
 
-## Why
+## Why it is different
 
-- **A health score you can act on.** 0–100, counting only certain problems: broken block references, unresolved pages and duplicate spellings. Empty or isolated pages are listed for review but never lower the score.
-- **Duplicate spellings, merged properly.** `Customer Interview`, `customer interviews` and `Customer interviews` split your references across three pages. Pick the spelling to keep; every `[[link]]`, `#tag`, `#[[tag]]`, alias and `attribute::` is re-pointed, and the emptied pages are removed.
-- **Every fix is previewed and undoable.** You see each changed block as a word-level diff before anything is written. The change log keeps your last 20 fixes; **Undo** restores the exact text, and removed pages come back with their original UID.
-- **Understands Roam.** Ignores code, Roam's own pages (`TODO`, `DONE`, `embed`…), attribute pages, pages used only as `#tags`, `roam/*`, and optionally daily notes.
-- **Native and fast.** Opens as a Roam page from the top bar (with a badge of open problems) or a page's context menu. 100,000 blocks are analysed in about a third of a second without freezing the page.
-- **English and 简体中文**.
+| | Find & Replace | Page references counter | Alias Finder | **Graph Doctor** |
+|---|---|---|---|---|
+| Finds the problems for you | – (you write the regex) | shows counts only | aliases only | **duplicates, broken refs, unresolved pages, unlinked mentions, empty and oversized pages** |
+| Fix with a preview | replace all | – | one link at a time | **word-level diff before anything is written** |
+| Undo | only right after the operation | – | – | **change log of your last 20 fixes, across reloads** |
+| Stops new mess | – | – | – | **spelling guard when a variant page is created** |
+| Where you see it | a panel | inline counts | below the page | **chips under the page title, a review queue, a full report** |
+
+- **Problems where you write.** Open a page and Graph Doctor tells you under its title: another spelling of this page exists, this page uses a variant spelling, a block reference here points at a deleted block, a title is mentioned elsewhere without a link. Click a chip to preview the fix.
+- **A review queue for the rest.** One problem at a time, with the exact change shown: **A** apply, **S** skip, **I** ignore from now on, **J / K** move. A weekly clean-up takes a minute.
+- **Spelling guard.** Create `[[customer Interviews]]` when `[[Customer Interview]]` already exists and a toast offers to use the established page — before the variant spreads.
+- **A health score you can trust.** 0–100, counting only certain problems; things that may be intentional (empty index pages, isolated pages) are listed for review and never lower the score. The header shows an 8-week trend and what you fixed this week.
+- **Understands Roam.** Rewrites every reference form (`[[link]]`, `#tag`, `#[[tag]]`, `[alias]([[page]])`, `attribute::`), never touches code, and skips Roam's own pages, attribute names, tag-only categories, `roam/*` and (optionally) daily notes.
+- **Native and fast.** Top-bar button with a badge, page context menu, light and dark themes that follow Roam (including Roam Studio and other themes), English and 简体中文. 100,000 blocks are analysed in about a third of a second.
 
 ## Install
 
 1. In Roam, open **Roam Depot** from the left sidebar.
 2. Search for **Roam Suite: Graph Doctor** and click **Install**.
-3. Click the pulse icon in the top bar.
+3. Click the pulse icon in the top bar — or, in Graph Doctor, open the **⋯** menu and choose **Try with a sample page**.
 
 ## Using it
 
-### Merge duplicate spellings
+### Fix it where you see it
 
-![Merge duplicate spellings](docs/media/merge.gif)
+![Page chips](docs/media/chips.gif)
 
-1. Click the **pulse icon** in the top bar (or right-click a page title → *Graph Doctor: Check this page*).
-2. Under **Duplicate spellings**, each group shows its spellings and how often each is used. Choose the one to keep.
-3. Click **Merge**, review the preview, and **Apply**.
-4. Changed your mind? **Change log → Undo**.
+Graph Doctor scans quietly once the graph opens. Pages with problems then show chips under their title. Click one, review the preview, **Apply**.
 
-### Remove broken block references
+### Review queue
 
-![Remove broken block references](docs/media/broken.gif)
+![Review queue](docs/media/queue.gif)
 
-A `((reference))` to a deleted block renders as nothing. **Remove all…** previews and removes them (or click a finding to open the block and fix it yourself — Shift-click opens it in the sidebar).
+Click **Review N one by one**. Each card shows its change as a diff. Keys: **A** apply · **S** skip · **I** ignore · **O** open in the sidebar · **J / K** next / previous · **Esc** back. The command palette entry *Graph Doctor: Keyboard shortcuts* lists them.
 
-### Tags
+### Spelling guard
 
-![Tag inventory](docs/media/tags.gif)
+![Spelling guard](docs/media/guard.gif)
 
-The **Tags** tab lists every `#tag` with the number of blocks that use it, and offers **Use #design** where a tag is a spelling variant of another.
+When a new page differs from an existing one only by case, spacing or a plural ending, a toast offers **Use the established page**. One click re-points the reference and removes the new empty page; the change log can undo it.
 
-### Settings
+### More
 
-*Settings → Roam Suite: Graph Doctor*: pages to ignore (exact titles, or a prefix ending in `*`; `roam/*` is always ignored), ignore daily notes, list isolated pages. The top-bar badge refreshes once a day in the background.
+- **Problems** — grouped into *Needs fixing* (counted in the score) and *Worth a look* (not scored). Rows show blocks as readable text, never raw `((uid))` markup; hover a row for **Fix** and **Ignore**.
+- **Tags** — every `#tag` with the number of blocks that use it, and **Use #design** where a tag is a spelling variant.
+- **Change log** — undo any of your last 20 fixes; blocks edited since are left alone and reported.
+- **⋯ menu** — copy a Markdown report, download a JSON report, try the sample page.
+- **Settings** — spelling guard, scan once when the graph opens, ignore daily notes, list isolated pages, list empty unreferenced pages (deletable), pages to ignore (`roam/*` always), restore ignored items, remove sample pages.
 
 ## What it writes
 
-Nothing until you click **Apply** in a preview. Each applied fix is recorded (block UIDs, old and new text) in the extension's settings so it can be undone.
+Nothing until you click **Apply** (or press **A** in the queue). Each applied fix is recorded in the extension's settings — block UIDs with their old and new text — so it can be undone. The scan itself is read-only, and nothing leaves your browser.
 
 ## Credits
 

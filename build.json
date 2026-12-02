@@ -1,11 +1,11 @@
 {
   "name": "Roam Suite: graph-doctor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "main": "extension.js",
-  "sourceCommit": "5748c9c48c4531a86b2e4f522ca65847a807452f",
+  "sourceCommit": "9ab2c9801642bc2314d311ec1ed100d39715e7e7",
   "dirty": false,
-  "sha256": "040740536ffed232304d38b84f8c400518b696497d214a5139bc015a60e103b7",
-  "bytes": 76261,
+  "sha256": "eda6cbe7b3f9aa5c1a2b1336ca39106382679fe87e1a97119954d55446e136ea",
+  "bytes": 143868,
   "inputs": [
     "packages/core/src/v2/model.ts",
     "packages/core/src/v2/runtime.tsx",
