@@ -1,15 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Classes, Icon, InputGroup, Menu, MenuItem, Popover, Position, ProgressBar, Switch, Tab, Tag } from '@blueprintjs/core';
 import type { Ctx } from '../../core/src/v2/runtime.tsx';
 import { ChangeLine, Chip, Empty, Keys, Tabs } from '../../core/src/v2/ui.tsx';
-import { plural } from '../../core/src/v2/model.ts';
+import { blockCount, CONFIRM_THRESHOLD, plural } from '../../core/src/v2/model.ts';
 import type { Change } from '../../core/src/v2/model.ts';
 import { defaultOptions, excluded, scanGraph } from '../../graph-health/src/analyze.ts';
 import type { HealthFinding, HealthOptions } from '../../graph-health/src/analyze.ts';
-import { duplicateGroups, emptyUnreferenced, referencingBlocks, healthScore, linkMentionChanges, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, removeBrokenRefChanges, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
+import { duplicateGroups, emptyUnreferenced, referencingBlocks, healthScore, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
 import type { DuplicateGroup, HistoryEntry, Mention, PageSize, TagUse } from './model.ts';
 import type { GraphPage } from '../../core/src/types.ts';
 import { loadGraph } from './data.ts';
+import { liveBrokenRefs, liveMentions, liveMerge } from './live.ts';
 import type { GraphData } from './data.ts';
 
 const BPMenuItem = MenuItem as unknown as React.ComponentType<any>;
@@ -18,11 +19,17 @@ const BPMenu = Menu as unknown as React.ComponentType<any>;
 
 export const PROTECTED_RULES = defaultOptions.exclusions;
 export interface Summary { score: number; certain: number; review: number; at: number }
-export interface DoctorOptions extends HealthOptions { listEmptyPages: boolean; spellingGuard: boolean; dailyCheck: boolean }
+export interface DoctorOptions extends HealthOptions {
+  listEmptyPages: boolean; spellingGuard: boolean;
+  /** Undefined until the user decides: then the check runs unless the graph is large. */
+  dailyCheck?: boolean;
+}
+export const LARGE_GRAPH_PAGES = 5000;
+export const pageCount = (ctx: Ctx): number => ctx.api.q('[:find (count ?p) . :where [?p :node/title]]') ?? 0;
 export const readOptions = (ctx: Ctx): DoctorOptions => {
   const o = ctx.settings.get<Partial<DoctorOptions>>('options', {});
   const extra = (o.exclusions ?? []).filter(r => !PROTECTED_RULES.includes(r));
-  return { exclusions: [...PROTECTED_RULES, ...extra], ignoreJournals: o.ignoreJournals ?? true, includeOrphans: o.includeOrphans ?? true, listEmptyPages: o.listEmptyPages ?? false, spellingGuard: o.spellingGuard ?? true, dailyCheck: o.dailyCheck ?? true };
+  return { exclusions: [...PROTECTED_RULES, ...extra], ignoreJournals: o.ignoreJournals ?? true, includeOrphans: o.includeOrphans ?? true, listEmptyPages: o.listEmptyPages ?? false, spellingGuard: o.spellingGuard ?? true, dailyCheck: o.dailyCheck };
 };
 
 export interface Result {
@@ -32,6 +39,7 @@ export interface Result {
 
 /** The last scan, shared with page chips and the spelling guard. */
 export let lastResult: Result | null = null;
+export const clearResult = () => { lastResult = null; };
 
 const ignoredKeys = (ctx: Ctx) => new Set(ctx.settings.get<string[]>('ignored', []));
 const ignoreKey = {
@@ -43,22 +51,27 @@ const ignoreKey = {
 
 export async function diagnose(ctx: Ctx, signal: AbortSignal, progress: (p: number) => void): Promise<Result> {
   const started = performance.now();
+  const stop = () => { if (signal.aborted || ctx.signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
   const data = await loadGraph(ctx.api);
+  stop();
   const options = readOptions(ctx);
-  const isIgnoredTitle = (title: string) => excluded(title, options.exclusions);
+  const isIgnoredTitle = ignoredTitles(ctx);
   const report = await scanGraph(data.pages, data.blocks, options, signal, p => progress(10 + p * 0.75));
+  stop();
   const ignored = ignoredKeys(ctx);
   const findings = report.findings.filter(f => !ignored.has(ignoreKey.finding(f)) && !ignored.has(ignoreKey.page(f.uid)));
   const duplicates = duplicateGroups(data.pages, data.refCount, isIgnoredTitle).filter(g => !ignored.has(ignoreKey.dup(g)));
   progress(88);
-  const mentions = unlinkedMentions(data.blocks, mentionTerms(data.pages, data.blocks, data.refCount, isIgnoredTitle)).filter(m => !ignored.has(ignoreKey.mention(m)));
+  const mentions = unlinkedMentions(data.blocks.filter(b => !isIgnoredTitle(b.pageTitle ?? '')), mentionTerms(data.pages, data.blocks, data.refCount, isIgnoredTitle)).filter(m => !ignored.has(ignoreKey.mention(m)));
   const oversized = oversizedPages(data.pages, data.blocks).filter(p => !ignored.has(ignoreKey.page(p.uid)));
   const emptyPages = options.listEmptyPages ? emptyUnreferenced(data.pages, data.blocks, data.refCount, isIgnoredTitle).filter(p => !ignored.has(ignoreKey.page(p.uid))) : [];
   const { score, certain } = healthScore({ ...report, findings }, duplicates);
   const review = findings.filter(f => f.kind === 'empty-referenced-page' || f.kind === 'orphan-candidate').length + mentions.length + oversized.length + emptyPages.length;
   const summary: Summary = { score, certain, review, at: Date.now() };
+  stop();
   await ctx.settings.set('summary', summary);
   await ctx.settings.set('history', pushHistory(ctx.settings.get<HistoryEntry[]>('history', []), { at: summary.at, score, certain }));
+  stop();
   const result: Result = { data, findings, duplicates, tags: tagInventory(data.blocks, data.pages, duplicates), mentions, oversized, emptyPages, score, certain, review, scannedPages: report.scannedPages, scannedBlocks: report.scannedBlocks, ms: Math.round(performance.now() - started) };
   lastResult = result;
   document.dispatchEvent(new CustomEvent('rgd:summary', { detail: summary }));
@@ -72,7 +85,15 @@ async function countFix(ctx: Ctx, n: number) {
 }
 const fixedThisWeek = (ctx: Ctx) => ctx.settings.get<{ at: number; n: number }[]>('fixes', []).filter(f => f.at > Date.now() - 7 * 86_400_000).reduce((s, f) => s + f.n, 0);
 
-export async function ignore(ctx: Ctx, key: string) { await ctx.settings.set('ignored', [...ignoredKeys(ctx), key]); }
+export async function ignore(ctx: Ctx, ...keys: string[]) { await ctx.settings.set('ignored', [...new Set([...ignoredKeys(ctx), ...keys])]); }
+/** Pages the user (or the built-in rule) excludes; blocks on them are neither reported nor changed. */
+export const ignoredTitles = (ctx: Ctx) => { const { exclusions } = readOptions(ctx); return (title: string) => excluded(title, exclusions); };
+/** Preview, apply, count what was really fixed, then rescan (also when the problem turned out to be gone). */
+async function reviewFix(ctx: Ctx, label: string, changes: Change[], fixes: number, rescan: () => void) {
+  const rec = await ctx.writes.review(label, changes);
+  if (rec?.changes.length) await countFix(ctx, Math.min(fixes, rec.changes.length));
+  if (rec || !changes.length) rescan();
+}
 
 const open = (ctx: Ctx, uid: string, sidebar = false) => ctx.navigate(uid, sidebar);
 
@@ -159,8 +180,7 @@ function Duplicates({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(
       <Row key={group.key} actions={<>
         <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, ignoreKey.dup(group)); rescan(); }} />
         <RowButton intent="primary" icon="git-merge" label={ctx.t(`统一为“${target.title}”`, `Use “${target.title}”`)} onClick={async () => {
-          const changes = mergeChanges(merged, result.data.blocks);
-          if (await ctx.writes.review(ctx.t(`统一为“${target.title}”`, `Use “${target.title}” everywhere`), changes)) { await countFix(ctx, merged.variants.length); rescan(); }
+          await reviewFix(ctx, ctx.t(`统一为“${target.title}”`, `Use “${target.title}” everywhere`), liveMerge(ctx.api, merged, ignoredTitles(ctx)), merged.variants.length, rescan);
         }} />
       </>}>
         <span className="rgd-pick-label">{ctx.t('保留', 'Keep')}</span>
@@ -196,10 +216,8 @@ function Mentions({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan():
   const byPage = useMemo(() => { const m = new Map<string, Mention[]>(); for (const x of result.mentions) m.set(x.title, [...(m.get(x.title) ?? []), x]); return [...m].sort((a, b) => b[1].length - a[1].length); }, [result]);
   return <>{byPage.slice(0, 100).map(([title, list]) => (
     <Row key={title} actions={<>
-      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { for (const m of list) await ignore(ctx, ignoreKey.mention(m)); rescan(); }} />
-      <RowButton intent="primary" icon="link" label={ctx.t('预览并链接', 'Review & link')} onClick={async () => {
-        if (await ctx.writes.review(ctx.t(`把提及链接到 [[${title}]]`, `Link mentions to [[${title}]]`), linkMentionChanges(list))) { await countFix(ctx, list.length); rescan(); }
-      }} />
+      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, ...list.map(ignoreKey.mention)); rescan(); }} />
+      <RowButton intent="primary" icon="link" label={ctx.t('预览并链接', 'Review & link')} onClick={() => void reviewFix(ctx, ctx.t(`把提及链接到 [[${title}]]`, `Link mentions to [[${title}]]`), liveMentions(ctx.api, list), list.length, rescan)} />
     </>}>
       <Link ctx={ctx} uid={list[0].pageUid}>{title}</Link>
       <span className="rgd-meta">{ctx.t(`${list.length} 处未链接`, plural(list.length, 'unlinked mention', 'unlinked mentions'))}</span>
@@ -231,7 +249,7 @@ function Tags({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(): voi
         <span className="rgd-tag-fix">{t.variantOf && <Button small minimal intent="warning" icon="git-merge" onClick={async () => {
           const group = result.duplicates.find(g => g.canonical.title === t.variantOf); if (!group) return;
           const one = { ...group, variants: group.variants.filter(v => v.title === t.title) };
-          if (await ctx.writes.review(ctx.t(`把 #${t.title} 改为 #${t.variantOf}`, `Replace #${t.title} with #${t.variantOf}`), mergeChanges(one, result.data.blocks))) { await countFix(ctx, 1); rescan(); }
+          await reviewFix(ctx, ctx.t(`把 #${t.title} 改为 #${t.variantOf}`, `Replace #${t.title} with #${t.variantOf}`), liveMerge(ctx.api, one, ignoredTitles(ctx)), 1, rescan);
         }}>{ctx.t(`改为 #${t.variantOf}`, `Use #${t.variantOf}`)}</Button>}</span>
       </div>
     ))}</div>
@@ -254,52 +272,72 @@ function ChangeLog({ ctx, rescan }: { ctx: Ctx; rescan(): void }) {
 }
 
 // ---- Review queue: one fix at a time, previewed inline, keyboard driven ----
-interface QueueItem { key: string; kind: string; where: string; whereUid?: string; label: string; changes: Change[]; fixes: number }
+/** `build` reads the graph when the item is shown: an earlier fix may have changed the same block. */
+interface QueueItem { key: string; ignores: string[]; kind: string; where: string; whereUid?: string; label: string; build(): Change[]; fixes: number }
 
 export function queueItems(ctx: Ctx, r: Result): QueueItem[] {
-  const items: QueueItem[] = [];
-  for (const g of r.duplicates) items.push({ key: ignoreKey.dup(g), kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), changes: mergeChanges(g, r.data.blocks), fixes: g.variants.length });
+  const items: QueueItem[] = [], skip = ignoredTitles(ctx);
+  for (const g of r.duplicates) if (mergeChanges(g, r.data.blocks, skip).length) items.push({ key: ignoreKey.dup(g), ignores: [ignoreKey.dup(g)], kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), build: () => liveMerge(ctx.api, g, skip), fixes: g.variants.length });
   const brokenByBlock = new Map<string, HealthFinding[]>();
   for (const f of r.findings.filter(f => f.kind === 'invalid-block-reference')) brokenByBlock.set(f.sourceUid ?? f.uid, [...(brokenByBlock.get(f.sourceUid ?? f.uid) ?? []), f]);
-  for (const [uid, list] of brokenByBlock) {
-    const text = r.data.blocks.find(b => b.uid === uid)?.text ?? list[0].title;
-    items.push({ key: ignoreKey.finding(list[0]), kind: ctx.t('失效块引用', 'Broken block reference'), where: list[0].sourcePage ?? '', whereUid: uid, label: ctx.t('移除失效块引用', 'Remove broken block references'), changes: removeBrokenRefChanges(list.map(f => ({ uid, text, target: f.target! }))), fixes: list.length });
-  }
+  for (const [uid, list] of brokenByBlock) items.push({ key: ignoreKey.finding(list[0]), ignores: list.map(ignoreKey.finding), kind: ctx.t('失效块引用', 'Broken block reference'), where: list[0].sourcePage ?? '', whereUid: uid, label: ctx.t('移除失效块引用', 'Remove broken block references'), build: () => liveBrokenRefs(ctx.api, list.map(f => ({ uid, target: f.target! }))), fixes: list.length });
   const mentionsByBlock = new Map<string, Mention[]>();
   for (const m of r.mentions) mentionsByBlock.set(`${m.blockUid}`, [...(mentionsByBlock.get(m.blockUid) ?? []), m]);
-  for (const [, list] of mentionsByBlock) items.push({ key: ignoreKey.mention(list[0]), kind: ctx.t('未链接提及', 'Unlinked mention'), where: list.map(m => m.title).join(' · '), whereUid: list[0].blockUid, label: ctx.t('加上链接', 'Add links'), changes: linkMentionChanges(list), fixes: list.length });
-  for (const p of r.emptyPages) items.push({ key: ignoreKey.page(p.uid), kind: ctx.t('空且无引用的页面', 'Empty, unreferenced page'), where: p.title, label: ctx.t(`删除空页面“${p.title}”`, `Delete empty page “${p.title}”`), changes: [{ kind: 'delete-page', uid: p.uid, title: p.title }], fixes: 1 });
-  return items.filter(i => i.changes.length);
+  for (const [, list] of mentionsByBlock) items.push({ key: ignoreKey.mention(list[0]), ignores: list.map(ignoreKey.mention), kind: ctx.t('未链接提及', 'Unlinked mention'), where: list.map(m => m.title).join(' · '), whereUid: list[0].blockUid, label: ctx.t('加上链接', 'Add links'), build: () => liveMentions(ctx.api, list), fixes: list.length });
+  for (const p of r.emptyPages) items.push({ key: ignoreKey.page(p.uid), ignores: [ignoreKey.page(p.uid)], kind: ctx.t('空且无引用的页面', 'Empty, unreferenced page'), where: p.title, label: ctx.t(`删除空页面“${p.title}”`, `Delete empty page “${p.title}”`), build: () => (ctx.api.pull('[:block/uid]', [':block/uid', p.uid]) ? [{ kind: 'delete-page', uid: p.uid, title: p.title }] : []), fixes: 1 });
+  return items;
 }
+
+const QUEUE_SHOWN = 8;
+interface Outcome { state: 'fixed' | 'skipped' | 'ignored'; changes: Change[] }
 
 function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): void }) {
   const items = useMemo(() => queueItems(ctx, result), [result]);
   const [i, setI] = useState(0);
-  const [done, setDone] = useState<Record<string, 'fixed' | 'skipped' | 'ignored'>>({});
+  const [done, setDone] = useState<Record<string, Outcome>>({});
   const [busy, setBusy] = useState(false);
+  const [version, setVersion] = useState(0);
+  const working = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { box.current?.focus(); }, []);
   const item = items[i];
+  const outcome = item && done[item.key];
+  const changes = useMemo(() => (item ? outcome?.changes ?? item.build() : []), [item, outcome, version]);
+  // More than the card shows, or a lot of blocks: the full preview opens before anything is written.
+  const needsReview = changes.length > QUEUE_SHOWN || blockCount(changes) > CONFIRM_THRESHOLD;
   const next = () => setI(x => Math.min(items.length, x + 1));
-  const act = useCallback(async (key: string) => {
-    if (busy) return;
+  const finish = (state: Outcome['state'], shown = changes) => { setDone(d => ({ ...d, [item.key]: { state, changes: shown } })); next(); };
+  const act = async (key: string) => {
+    if (working.current) return;
     if (key === 'Escape') return onExit();
     if (key === 'j' || key === 'ArrowDown') return setI(x => Math.min(items.length - 1, x + 1));
     if (key === 'k' || key === 'ArrowUp') return setI(x => Math.max(0, x - 1));
     if (!item) return;
-    if (key === 's') { setDone(d => ({ ...d, [item.key]: 'skipped' })); return next(); }
-    if (key === 'i') { await ignore(ctx, item.key); setDone(d => ({ ...d, [item.key]: 'ignored' })); return next(); }
-    if (key === 'o' && item.whereUid) return void ctx.navigate(item.whereUid, true);
-    if (key === 'a' && !done[item.key]) {
-      setBusy(true);
-      try { await ctx.writes.apply(item.label, item.changes); await countFix(ctx, item.fixes); setDone(d => ({ ...d, [item.key]: 'fixed' })); next(); }
-      catch (e) { ctx.toast(String(e instanceof Error ? e.message : e), 'danger'); }
-      finally { setBusy(false); }
-    }
-  }, [item, busy, done, items.length]);
-  const fixed = Object.values(done).filter(v => v === 'fixed').length;
+    if (key === 'o') { if (item.whereUid) void ctx.navigate(item.whereUid, true); return; }
+    if (outcome?.state === 'fixed') return;
+    if (key === 's') return finish('skipped');
+    if (key !== 'i' && (key !== 'a' || !changes.length)) return;
+    working.current = true; setBusy(true);
+    try {
+      if (key === 'i') { await ignore(ctx, ...item.ignores); finish('ignored'); return; }
+      const rec = needsReview ? await ctx.writes.review(item.label, changes) : await ctx.writes.apply(item.label, changes);
+      if (!rec) return;
+      if (rec.changes.length) await countFix(ctx, Math.min(item.fixes, rec.changes.length));
+      if (!rec.skipped.length) { finish('fixed', rec.changes); return; }
+      setVersion(v => v + 1);
+      if (!needsReview) ctx.toast(ctx.t(`${rec.skipped.length} 项刚刚有变化，没有改动。预览已更新。`, `${plural(rec.skipped.length, 'change was', 'changes were')} not applied because the text changed. The preview is up to date now.`), 'warning');
+    } catch (e) { ctx.toast(String(e instanceof Error ? e.message : e), 'danger'); }
+    finally { working.current = false; setBusy(false); box.current?.focus(); }
+  };
+  const fixed = Object.values(done).filter(v => v.state === 'fixed').length;
   return (
-    <div className="rgd-queue rs2-in" ref={box} tabIndex={0} onKeyDown={e => { const k = e.key.length === 1 ? e.key.toLowerCase() : e.key; if (['a', 's', 'i', 'o', 'j', 'k', 'ArrowDown', 'ArrowUp', 'Escape'].includes(k)) { e.preventDefault(); void act(k); } }}>
+    <div className="rgd-queue rs2-in" ref={box} tabIndex={0} onKeyDown={e => {
+      // ⌘A, Ctrl+S and the like belong to the browser; a held key moves through the list but never applies twice.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (e.repeat && ['a', 's', 'i', 'o'].includes(k)) { e.preventDefault(); return; }
+      if (['a', 's', 'i', 'o', 'j', 'k', 'ArrowDown', 'ArrowUp', 'Escape'].includes(k)) { e.preventDefault(); void act(k); }
+    }}>
       <div className="rgd-queue-head">
         <Button minimal icon="arrow-left" onClick={onExit}>{ctx.t('返回列表', 'Back to the list')}</Button>
         <span className="rgd-queue-progress"><span style={{ width: `${(Math.min(i, items.length) / Math.max(1, items.length)) * 100}%` }} /></span>
@@ -307,11 +345,15 @@ function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): vo
       </div>
       {item ? (
         <div className="rgd-queue-card" key={item.key}>
-          <div className="rgd-queue-kind">{item.kind}{done[item.key] && <Tag minimal round intent={done[item.key] === 'fixed' ? 'success' : 'none'}>{done[item.key] === 'fixed' ? ctx.t('已修复', 'Fixed') : done[item.key] === 'ignored' ? ctx.t('已忽略', 'Ignored') : ctx.t('已跳过', 'Skipped')}</Tag>}</div>
+          <div className="rgd-queue-kind">{item.kind}{outcome && <Tag minimal round intent={outcome.state === 'fixed' ? 'success' : 'none'}>{outcome.state === 'fixed' ? ctx.t('已修复', 'Fixed') : outcome.state === 'ignored' ? ctx.t('已忽略', 'Ignored') : ctx.t('已跳过', 'Skipped')}</Tag>}</div>
           <h3 className="rgd-queue-where">{item.where}</h3>
-          <div className="rgd-queue-diff">{item.changes.slice(0, 8).map((c, n) => <ChangeLine key={n} change={c} t={ctx.t} />)}{item.changes.length > 8 && <p className="rgd-meta">{ctx.t(`另有 ${item.changes.length - 8} 项`, `${item.changes.length - 8} more`)}</p>}</div>
+          <div className="rgd-queue-diff">
+            {changes.slice(0, QUEUE_SHOWN).map((c, n) => <ChangeLine key={n} change={c} t={ctx.t} />)}
+            {!changes.length && <p className="rgd-meta">{ctx.t('这里已经没有需要修改的内容了，可能刚被别的修复处理过。', 'Nothing left to change here; another fix or edit already took care of it.')}</p>}
+            {needsReview && !outcome && <p className="rgd-meta">{changes.length > QUEUE_SHOWN ? ctx.t(`另有 ${changes.length - QUEUE_SHOWN} 项。应用前会显示完整预览。`, `${changes.length - QUEUE_SHOWN} more. The full preview opens before anything changes.`) : ctx.t('应用前会显示完整预览。', 'The full preview opens before anything changes.')}</p>}
+          </div>
           <div className="rgd-queue-actions">
-            <Button intent="primary" icon="tick" loading={busy} disabled={!!done[item.key]} onClick={() => void act('a')}>{ctx.t('应用', 'Apply')} <Keys keys="A" /></Button>
+            <Button intent="primary" icon="tick" loading={busy} disabled={!!outcome || !changes.length} onClick={() => void act('a')}>{needsReview ? ctx.t('预览全部…', 'Review all…') : ctx.t('应用', 'Apply')} <Keys keys="A" /></Button>
             <Button onClick={() => void act('s')}>{ctx.t('跳过', 'Skip')} <Keys keys="S" /></Button>
             <Button minimal onClick={() => void act('i')}>{ctx.t('忽略', 'Ignore')} <Keys keys="I" /></Button>
             {item.whereUid && <Button minimal onClick={() => void act('o')}>{ctx.t('在侧栏查看', 'Open in sidebar')} <Keys keys="O" /></Button>}
@@ -328,7 +370,7 @@ function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): vo
 export const SAMPLE_TITLE = 'Graph Doctor Sample';
 export const SAMPLE_EXTRA = ['Sample Interview', 'sample interviews'];
 /** Opens the sample page, then rescans so its problems show up as page chips right away. */
-export async function trySample(ctx: Ctx) { await ctx.sample(SAMPLE_TITLE, sampleBlocks, SAMPLE_EXTRA); await new Promise(r => setTimeout(r, 800)); await diagnose(ctx, new AbortController().signal, () => {}); }
+export async function trySample(ctx: Ctx) { await ctx.sample(SAMPLE_TITLE, sampleBlocks, SAMPLE_EXTRA); await new Promise(r => setTimeout(r, 800)); await diagnose(ctx, ctx.signal, () => {}); }
 export const sampleBlocks = [
   'This sample page is fictional. The chips under the title show what Graph Doctor found; click one to preview the fix. Remove the sample from Graph Doctor settings.',
   'Notes from the [[Sample Interview]] with Ana: onboarding felt long.',
@@ -362,10 +404,9 @@ export function DoctorView({ ctx, args }: { ctx: Ctx; args: unknown[] }) {
   const broken = by('invalid-block-reference'), missing = by('missing-page-reference');
   const rescan = () => void scan();
   const removeBroken = async (list: HealthFinding[]) => {
-    const changes = removeBrokenRefChanges(list.map(f => ({ uid: f.sourceUid ?? f.uid, text: scoped!.data.blocks.find(b => b.uid === (f.sourceUid ?? f.uid))?.text ?? f.title, target: f.target! })));
-    if (await ctx.writes.review(t('移除失效块引用', 'Remove broken block references'), changes)) { await countFix(ctx, list.length); rescan(); }
+    await reviewFix(ctx, t('移除失效块引用', 'Remove broken block references'), liveBrokenRefs(ctx.api, list.map(f => ({ uid: f.sourceUid ?? f.uid, target: f.target! }))), list.length, rescan);
   };
-  const fixable = scoped ? queueItems(ctx, scoped).length : 0;
+  const fixable = useMemo(() => (scoped ? queueItems(ctx, scoped).length : 0), [scoped]);
 
   const certainSections = scoped ? [
     { key: 'dup', n: scoped.duplicates.length, clean: t('没有重复写法', 'no duplicate spellings'), el: <Section key="dup" icon="git-merge" tone="warning" title={t('重复写法', 'Duplicate spellings')} count={scoped.duplicates.length} hint={t('只差大小写、空格或单复数的页面会把引用分散开。点选要保留的写法。', 'Pages that differ only by case, spacing or plural split your references. Pick the spelling to keep.')}><Duplicates ctx={ctx} result={scoped} rescan={rescan} /></Section> },
@@ -377,7 +418,7 @@ export function DoctorView({ ctx, args }: { ctx: Ctx; args: unknown[] }) {
     { key: 'empty', n: by('empty-referenced-page').length, clean: t('没有被链接的空页面', 'no linked empty pages'), el: <Section key="empty" icon="document" tone="neutral" title={t('被链接的空页面', 'Linked pages with no content')} count={by('empty-referenced-page').length} hint={t('可能是有意的索引页，不扣分。', 'May be an intentional index page. Not scored.')}><Findings ctx={ctx} items={by('empty-referenced-page')} kind="page" rescan={rescan} /></Section> },
     { key: 'orphan', n: by('orphan-candidate').length, clean: t('没有孤立页面', 'no isolated pages'), el: <Section key="orphan" icon="ungroup-objects" tone="neutral" title={t('孤立页面', 'Isolated pages')} count={by('orphan-candidate').length} hint={t('没有任何进出链接，不扣分。', 'No links in or out. Not scored.')}><Findings ctx={ctx} items={by('orphan-candidate')} kind="page" rescan={rescan} /></Section> },
     { key: 'big', n: scoped.oversized.length, clean: t('没有超大页面', 'no oversized pages'), el: <Section key="big" icon="maximize" tone="neutral" title={t('超大页面', 'Oversized pages')} count={scoped.oversized.length} hint={t('超过 400 个块或 4 万字的页面打开慢，可以拆分。', 'Pages over 400 blocks or 40k characters load slowly; consider splitting them.')}><Pages ctx={ctx} items={scoped.oversized} rescan={rescan} meta={(p: PageSize) => t(`${p.blocks} 个块 · ${Math.round(p.chars / 1000)}k 字`, `${p.blocks} blocks · ${Math.round(p.chars / 1000)}k characters`)} /></Section> },
-    ...(readOptions(ctx).listEmptyPages ? [{ key: 'unref', n: scoped.emptyPages.length, clean: t('没有空且无引用的页面', 'no empty, unreferenced pages'), el: <Section key="unref" icon="trash" tone="neutral" title={t('空且无引用的页面', 'Empty, unreferenced pages')} count={scoped.emptyPages.length} hint={t('没有内容也没有人引用，多为改名或打错留下的。', 'No content and no references, usually left behind by renames or typos.')}><Pages ctx={ctx} items={scoped.emptyPages} rescan={rescan} meta={() => ''} remove={async p => { if (await ctx.writes.review(t('删除空页面', 'Delete empty page'), [{ kind: 'delete-page', uid: p.uid, title: p.title }])) { await countFix(ctx, 1); rescan(); } }} /></Section> }] : []),
+    ...(readOptions(ctx).listEmptyPages ? [{ key: 'unref', n: scoped.emptyPages.length, clean: t('没有空且无引用的页面', 'no empty, unreferenced pages'), el: <Section key="unref" icon="trash" tone="neutral" title={t('空且无引用的页面', 'Empty, unreferenced pages')} count={scoped.emptyPages.length} hint={t('没有内容也没有人引用，多为改名或打错留下的。', 'No content and no references, usually left behind by renames or typos.')}><Pages ctx={ctx} items={scoped.emptyPages} rescan={rescan} meta={() => ''} remove={p => reviewFix(ctx, t('删除空页面', 'Delete empty page'), [{ kind: 'delete-page', uid: p.uid, title: p.title }], 1, rescan)} /></Section> }] : []),
   ] : [];
   const group = (title: string, caption: string, list: typeof certainSections) => {
     const active = list.filter(s => s.n > 0), clean = list.filter(s => s.n === 0);
@@ -463,16 +504,13 @@ export function PageChips({ ctx, pageUid, title }: { ctx: Ctx; pageUid: string; 
   const hereIds = new Set(here.map(b => b.uid));
   const mentionsIn = r.mentions.filter(m => hereIds.has(m.blockUid));
   if (!own && !used.length && !broken.length && !mentionsOf.length && !mentionsIn.length) return null;
-  const refresh = () => void diagnose(ctx, new AbortController().signal, () => {});
-  const merge = async (g: DuplicateGroup) => { if (await ctx.writes.review(t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), mergeChanges(g, r.data.blocks))) { await countFix(ctx, g.variants.length); refresh(); } };
-  const link = async (list: Mention[], label: string) => { if (await ctx.writes.review(label, linkMentionChanges(list))) { await countFix(ctx, list.length); refresh(); } };
+  const refresh = () => void diagnose(ctx, ctx.signal, () => {}).catch(() => { /* cancelled */ });
+  const merge = (g: DuplicateGroup) => reviewFix(ctx, t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), liveMerge(ctx.api, g, ignoredTitles(ctx)), g.variants.length, refresh);
+  const link = (list: Mention[], label: string) => reviewFix(ctx, label, liveMentions(ctx.api, list), list.length, refresh);
   return <>
     {own && <Chip intent="warning" icon="git-merge" title={t('点击预览合并', 'Click to preview the merge')} onClick={() => void merge(own)}>{t(`另有写法 ${[own.canonical, ...own.variants].filter(p => p.uid !== pageUid).map(p => p.title).join('、')} · 统一为“${own.canonical.title}”`, `Also spelled ${[own.canonical, ...own.variants].filter(p => p.uid !== pageUid).map(p => p.title).join(', ')} · use “${own.canonical.title}”`)}</Chip>}
     {used.map(g => <Chip key={g.key} intent="warning" icon="git-merge" title={t('点击预览合并', 'Click to preview the merge')} onClick={() => void merge(g)}>{t(`本页用了 ${g.variants.map(v => v.title).join('、')} · 统一为“${g.canonical.title}”`, `Uses ${g.variants.map(v => v.title).join(', ')} · use “${g.canonical.title}”`)}</Chip>)}
-    {broken.length > 0 && <Chip intent="danger" icon="disable" onClick={async () => {
-      const changes = removeBrokenRefChanges(broken.map(f => ({ uid: f.sourceUid ?? f.uid, text: r.data.blocks.find(b => b.uid === (f.sourceUid ?? f.uid))?.text ?? f.title, target: f.target! })));
-      if (await ctx.writes.review(t('移除失效块引用', 'Remove broken block references'), changes)) { await countFix(ctx, broken.length); refresh(); }
-    }}>{t(`${broken.length} 个失效块引用 · 移除`, `${plural(broken.length, 'broken block reference', 'broken block references')} · remove`)}</Chip>}
+    {broken.length > 0 && <Chip intent="danger" icon="disable" onClick={() => void reviewFix(ctx, t('移除失效块引用', 'Remove broken block references'), liveBrokenRefs(ctx.api, broken.map(f => ({ uid: f.sourceUid ?? f.uid, target: f.target! }))), broken.length, refresh)}>{t(`${broken.length} 个失效块引用 · 移除`, `${plural(broken.length, 'broken block reference', 'broken block references')} · remove`)}</Chip>}
     {mentionsIn.length > 0 && <Chip icon="link" onClick={() => void link(mentionsIn, t('给本页的提及加链接', 'Link mentions on this page'))}>{t(`本页 ${mentionsIn.length} 处提及未加链接 · 加链接`, `${plural(mentionsIn.length, 'unlinked mention', 'unlinked mentions')} on this page · link`)}</Chip>}
     {mentionsOf.length > 0 && <Chip icon="link" onClick={() => void link(mentionsOf, t(`把提及链接到 [[${title}]]`, `Link mentions to [[${title}]]`))}>{t(`别处 ${mentionsOf.length} 处提到本页但没链接 · 加链接`, `${plural(mentionsOf.length, 'unlinked mention', 'unlinked mentions')} of this page elsewhere · link`)}</Chip>}
   </>;
@@ -481,6 +519,7 @@ export function PageChips({ ctx, pageUid, title }: { ctx: Ctx; pageUid: string; 
 export function SettingsPanel({ ctx }: { ctx: Ctx }) {
   const t = ctx.t;
   const [opts, setOpts] = useState(readOptions(ctx));
+  const large = useMemo(() => pageCount(ctx) > LARGE_GRAPH_PAGES, []);
   const [draft, setDraft] = useState(opts.exclusions.filter(r => !PROTECTED_RULES.includes(r)).join('\n'));
   const [ignoredN, setIgnoredN] = useState(ctx.settings.get<string[]>('ignored', []).length);
   const save = (next: DoctorOptions) => { setOpts(next); void ctx.settings.set('options', { ...next, exclusions: next.exclusions.filter(r => !PROTECTED_RULES.includes(r)) }); };
@@ -488,7 +527,7 @@ export function SettingsPanel({ ctx }: { ctx: Ctx }) {
   return (
     <div className="rgd-settings rs2-ui">
       <BPSwitch checked={opts.spellingGuard} label={t('新建页面时提醒拼写变体', 'Warn about spelling variants when a page is created')} onChange={(e: any) => save({ ...opts, spellingGuard: e.target.checked })} />
-      <BPSwitch checked={opts.dailyCheck} label={t('打开图谱后空闲时检查一次（只读）', 'Check once after the graph opens, when idle (read-only)')} onChange={(e: any) => save({ ...opts, dailyCheck: e.target.checked })} />
+      <BPSwitch checked={opts.dailyCheck ?? !large} label={large && opts.dailyCheck === undefined ? t(`打开图谱后空闲时检查一次（只读）。这个图谱超过 ${LARGE_GRAPH_PAGES} 页，默认关闭`, `Check once after the graph opens, when idle (read-only). Off by default here: over ${LARGE_GRAPH_PAGES.toLocaleString('en')} pages`) : t('打开图谱后空闲时检查一次（只读）', 'Check once after the graph opens, when idle (read-only)')} onChange={(e: any) => save({ ...opts, dailyCheck: e.target.checked })} />
       <BPSwitch checked={opts.ignoreJournals} label={t('忽略日记页', 'Ignore daily notes')} onChange={(e: any) => save({ ...opts, ignoreJournals: e.target.checked })} />
       <BPSwitch checked={opts.includeOrphans} label={t('列出孤立页面', 'List isolated pages')} onChange={(e: any) => save({ ...opts, includeOrphans: e.target.checked })} />
       <BPSwitch checked={opts.listEmptyPages} label={t('列出空且无引用的页面（可删除）', 'List empty, unreferenced pages (deletable)')} onChange={(e: any) => save({ ...opts, listEmptyPages: e.target.checked })} />
@@ -500,7 +539,7 @@ export function SettingsPanel({ ctx }: { ctx: Ctx }) {
       <div className="rgd-settings-row">
         <Button small icon="eye-open" disabled={!ignoredN} onClick={async () => { await ctx.settings.set('ignored', []); setIgnoredN(0); ctx.toast(t('已恢复所有忽略项。', 'Ignored items restored.'), 'success'); }}>{t(`恢复已忽略的 ${ignoredN} 项`, `Restore ${ignoredN} ignored items`)}</Button>
         <Button small icon="lab-test" onClick={() => void trySample(ctx)}>{t('用示例页试试', 'Try with a sample page')}</Button>
-        <Button small icon="trash" onClick={async () => { const n = await ctx.removeSamples(); ctx.toast(t(`已移除 ${n} 个示例页。`, `Removed ${plural(n, 'sample page', 'sample pages')}.`), 'success'); }}>{t('移除示例页', 'Remove sample pages')}</Button>
+        <Button small icon="trash" onClick={async () => { const n = await ctx.removeSamples([SAMPLE_TITLE]); if (n) ctx.toast(t(`已移除 ${n} 个示例页。`, `Removed ${plural(n, 'sample page', 'sample pages')}.`), 'success'); }}>{t('移除示例页', 'Remove sample pages')}</Button>
       </div>
     </div>
   );

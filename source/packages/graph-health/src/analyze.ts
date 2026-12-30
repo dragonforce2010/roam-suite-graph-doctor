@@ -1,11 +1,11 @@
 import type { GraphBlock, GraphPage } from '../../core/src/types.ts';
-import { extractReferences } from '../../knowledge/src/references.ts';
+import { extractReferences, looksLikeWord } from '../../knowledge/src/references.ts';
 
 export type FindingKind = 'invalid-block-reference' | 'missing-page-reference' | 'empty-referenced-page' | 'orphan-candidate';
 export interface HealthFinding { kind: FindingKind; uid: string; title: string; sourceUid?: string; sourcePage?: string; target?: string; references: number }
 export interface HealthOptions { exclusions: string[]; ignoreJournals: boolean; includeOrphans: boolean }
 export interface HealthReport { scannedPages: number; scannedBlocks: number; excludedPages: number; findings: HealthFinding[]; generatedAt: string }
-export const defaultOptions: HealthOptions = { exclusions: ['roam/js', 'roam/css', 'roam/templates', 'roam/depot', 'roam/depot/*'], ignoreJournals: true, includeOrphans: true };
+export const defaultOptions: HealthOptions = { exclusions: ['roam/*'], ignoreJournals: true, includeOrphans: true };
 
 /** Pages Roam creates for its own markup (task markers, components, the anonymous author). */
 export const BUILTIN_PAGES = new Set(['TODO', 'DONE', 'embed', 'table', 'query', 'kanban', 'video', 'youtube', 'iframe', 'pdf', 'mentions', 'word-count', 'slider', 'encrypt', 'diagram', 'calc', 'POMO', 'date', 'Anonymous', 'roam/comments', 'roam/memo']);
@@ -46,14 +46,14 @@ function* analyzeSteps(pages: GraphPage[], blocks: GraphBlock[], options: Health
         if (seen.has(key)) continue;
         seen.add(key);
         if (ref.kind === 'block') {
-          if (!existingIds.has(ref.value) && reportSource) findings.push({ kind: 'invalid-block-reference', uid: block.uid, title: block.text, sourceUid: block.uid, sourcePage: page?.title ?? block.pageTitle, target: ref.value, references: 1 });
+          if (!existingIds.has(ref.value) && reportSource && !looksLikeWord(ref.value)) findings.push({ kind: 'invalid-block-reference', uid: block.uid, title: block.text, sourceUid: block.uid, sourcePage: page?.title ?? block.pageTitle, target: ref.value, references: 1 });
           // A block reference also connects its owning page, without interpreting its text as a new link.
           const targetBlock = blockPage.get(ref.value);
           if (page && targetBlock && page.uid !== targetBlock) {
             add(inbound, targetBlock, block.uid); add(outbound, page.uid, targetBlock); linkedBeyondTags.add(targetBlock);
           }
         } else {
-          const target = byTitle.get(ref.value);
+          const target = byTitle.get(ref.exact ?? ref.value) ?? byTitle.get(ref.value);
           if (!target) { if(reportSource) findings.push({ kind: 'missing-page-reference', uid: block.uid, title: block.text, sourceUid: block.uid, sourcePage: page?.title ?? block.pageTitle, target: ref.value, references: 1 }); }
           else if (target.uid !== page?.uid) {
             add(inbound, target.uid, block.uid);

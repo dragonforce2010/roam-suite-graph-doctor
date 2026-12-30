@@ -45,19 +45,19 @@ const simpleTag = (title: string) => /^[^\s\[\]#,;!?()"'{}]+$/.test(title) && !/
 export function rewriteReferences(text: string, from: string, to: string): string {
   let out = '', cursor = 0;
   for (const ref of extractReferences(text)) {
-    if (ref.kind === 'block' || ref.value !== from) continue;
+    if (ref.kind === 'block' || (ref.exact ?? ref.value) !== from) continue;
     out += text.slice(cursor, ref.start);
-    const raw = text.slice(ref.start, ref.end);
     if (ref.kind === 'tag') out += simpleTag(to) ? `#${to}` : `#[[${to}]]`;
-    else out += raw.replace(`[[${from}]]`, `[[${to}]]`);
+    else out += `[[${to}]]`;
     cursor = ref.end;
   }
   out += text.slice(cursor);
   const esc = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Aliases `[text]([[from]])` and `from:: value` attributes, outside inline/fenced code.
+  // Replacer functions: in a replacement string, the `$1` of a title like "$100 Startup" is a placeholder.
   return outsideCode(out, part => part
-    .replace(new RegExp(`\\]\\(\\[\\[${esc}\\]\\]\\)`, 'g'), `]([[${to}]])`)
-    .replace(new RegExp(`(^|\\n)(\\s*)${esc}::`, 'g'), `$1$2${to}::`));
+    .replace(new RegExp(`\\]\\(\\[\\[${esc}\\]\\]\\)`, 'g'), () => `]([[${to}]])`)
+    .replace(new RegExp(`(^|\\n)(\\s*)${esc}::`, 'g'), (_, line: string, space: string) => `${line}${space}${to}::`));
 }
 
 function outsideCode(text: string, fn: (part: string) => string): string {
@@ -66,28 +66,44 @@ function outsideCode(text: string, fn: (part: string) => string): string {
 
 /** Removes `((uid))` outside code and tidies the spaces it leaves. */
 export function removeBlockRef(text: string, uid: string): string {
-  let out = '', cursor = 0;
+  let out = '', cursor = 0, removed = false;
+  // Only the spaces next to a removed reference change; indentation and code elsewhere stay as they are.
+  const join = (rest: string) => {
+    if (!removed) { out += rest; return; }
+    const atLineStart = !out || /\n[ \t]*$/.test(out);
+    if (/^[ \t]*(\n|$)/.test(rest)) { out = out.replace(/[ \t]+$/, ''); rest = rest.replace(/^[ \t]+/, ''); }
+    else if (atLineStart || /[ \t(]$/.test(out)) rest = rest.replace(/^[ \t]+/, '');
+    if (/^[,.;:!?)]/.test(rest) && !atLineStart) out = out.replace(/[ \t]+$/, '');
+    out += rest;
+  };
   for (const ref of extractReferences(text)) {
     if (ref.kind !== 'block' || ref.value !== uid) continue;
-    out += text.slice(cursor, ref.start); cursor = ref.end;
+    join(text.slice(cursor, ref.start)); cursor = ref.end; removed = true;
   }
-  out += text.slice(cursor);
-  return out === text ? text : out.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.;:!?])/g, '$1').replace(/^ +| +$/gm, '');
+  join(text.slice(cursor));
+  return out;
+}
+
+/** Whether `text` references the page: as a link, tag, attribute or alias, or inside another title (`[[[[Meeting]] notes]]`). */
+export function referencesPage(text: string, title: string): boolean {
+  if (!text.includes(title)) return false;
+  const esc = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return extractReferences(text).some(r => { const name = r.exact ?? r.value; return r.kind !== 'block' && (name === title || (name.includes('[[') && referencesPage(name, title))); })
+    || outsideCode(text, part => (new RegExp(`(^|\\n)\\s*${esc}::|\\]\\(\\[\\[${esc}\\]\\]\\)`).test(part) ? '\0' : '')).includes('\0');
 }
 
 /** Block uids whose text references `title`. */
 export function referencingBlocks(blocks: readonly GraphBlock[], title: string): GraphBlock[] {
-  const esc = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const attr = new RegExp(`(^|\\n)\\s*${esc}::`);
-  return blocks.filter(b => b.text.includes(title) && (extractReferences(b.text).some(r => r.kind !== 'block' && r.value === title) || attr.test(b.text)));
+  return blocks.filter(b => referencesPage(b.text, title));
 }
 
-/** Merge = point every reference at the canonical title; empty variant pages can then be removed separately. */
-export function mergeChanges(group: DuplicateGroup, blocks: readonly GraphBlock[]): Change[] {
+/** Merge = point every reference at the canonical title, then remove variant pages that are empty and unused. */
+export function mergeChanges(group: DuplicateGroup, blocks: readonly GraphBlock[], skip: (pageTitle: string) => boolean = () => false): Change[] {
   const changes: Change[] = [];
   const edited = new Map<string, string>();
   for (const variant of group.variants) {
     for (const block of referencingBlocks(blocks, variant.title)) {
+      if (skip(block.pageTitle ?? '')) continue;
       const before = edited.get(block.uid) ?? block.text;
       const after = rewriteReferences(before, variant.title, group.canonical.title);
       if (after !== before) edited.set(block.uid, after);
@@ -98,8 +114,9 @@ export function mergeChanges(group: DuplicateGroup, blocks: readonly GraphBlock[
     if (after !== before) changes.push({ kind: 'update', uid, before, after });
   }
   // (seen in Roam) after re-pointing references the variant pages stayed behind, empty, and kept
-  // the group listed. A variant with no blocks of its own is removed too (undo recreates it).
-  for (const variant of group.variants) if (!blocks.some(b => b.pageUid === variant.uid)) changes.push({ kind: 'delete-page', uid: variant.uid, title: variant.title });
+  // the group listed. A variant with no blocks of its own is removed too (undo recreates it), unless
+  // something still references it: a page title that contains it, or a block on an ignored page.
+  for (const variant of group.variants) if (!blocks.some(b => b.pageUid === variant.uid || referencesPage(edited.get(b.uid) ?? b.text, variant.title))) changes.push({ kind: 'delete-page', uid: variant.uid, title: variant.title });
   return changes;
 }
 
@@ -218,7 +235,7 @@ function maskOf(text: string): boolean[] {
   const m = Array.from(text, (_, i) => visible[i] !== text[i]);
   const cover = (a: number, z: number) => { for (let i = a; i < z; i++) m[i] = true; };
   for (const r of extractReferences(text)) cover(r.start, r.end);
-  for (const x of text.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+|\{\{[^}]*\}\}|[^\s:]+::/g)) cover(x.index!, x.index! + x[0].length);
+  for (const x of text.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+|\{\{[^}]*\}\}|\$\$[\s\S]*?\$\$|[^\s:]+::/g)) cover(x.index!, x.index! + x[0].length);
   return m;
 }
 

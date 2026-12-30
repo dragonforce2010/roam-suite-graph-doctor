@@ -1,6 +1,10 @@
 import type { GraphBlock, GraphPage } from '../../core/src/types.ts';
 
-export interface Reference { kind: 'page' | 'tag' | 'block'; value: string; start: number; end: number }
+/** `value` is trimmed; `exact` is the title as written, because `[[Meeting ]]` is another page than `[[Meeting]]`. */
+export interface Reference { kind: 'page' | 'tag' | 'block'; value: string; exact?: string; start: number; end: number }
+
+/** Nine plain letters such as `((important))` are prose in double parentheses; generated uids practically never look like that. */
+export const looksLikeWord = (value: string) => /^(?:[A-Za-z]?[a-z]{8}|[A-Z]{9})$/.test(value);
 
 /** Preserve offsets while masking code, escaped punctuation and Markdown URL targets. */
 export function maskNonReferences(text: string): string {
@@ -44,8 +48,8 @@ export function extractReferences(text: string): Reference[] {
         else if (visible.startsWith(']]', cursor)) { depth--; cursor++; }
       }
       if (depth === 0) {
-        const value = text.slice(begin + 2, cursor - 2).trim();
-        if (value) refs.push({ kind: hash ? 'tag' : 'page', value, start: i, end: cursor });
+        const exact = text.slice(begin + 2, cursor - 2), value = exact.trim();
+        if (value) refs.push({ kind: hash ? 'tag' : 'page', value, ...(exact === value ? {} : { exact }), start: i, end: cursor });
         i = cursor; continue;
       }
     }

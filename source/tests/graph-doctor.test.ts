@@ -162,3 +162,23 @@ test('mention quotes read as prose, not markup', async () => {
   assert.equal(readable('{{[[DONE]]}} Reply to [[Mia]] about **beta** #engineering ((abcdefghi))'), '☑ Reply to Mia about beta #engineering ↗');
   assert.equal(readable('Open the **'), 'Open the ');
 });
+
+// Review of Depot PR #1606: text damaged by rewrites.
+test('removing a broken reference changes only the spaces next to it', () => {
+  const code = 'Run ((gonegone1)) this:\n```js\nif (x) {\n    y();  // two  spaces\n}\n```\n  - indented';
+  assert.equal(removeBlockRef(code, 'gonegone1'), code.replace('((gonegone1)) ', ''));
+  assert.equal(removeBlockRef('a ((gonegone1)), b', 'gonegone1'), 'a, b');
+  assert.equal(removeBlockRef('  ((gonegone1)) a\n((gonegone1))\nb ((gonegone1))', 'gonegone1'), '  a\n\nb');
+  assert.equal(removeBlockRef('x ((gonegone1)) ((gonegone1)) y', 'gonegone1'), 'x y');
+});
+
+test('titles with $ survive a rewrite as attribute, alias, link and tag', () => {
+  assert.equal(rewriteReferences('$100 Startup:: [x]([[$100 Startup]]) [[$100 Startup]] #[[$100 Startup]]', '$100 Startup', "$100 $& $' Startups"), "$100 $& $' Startups:: [x]([[$100 $& $' Startups]]) [[$100 $& $' Startups]] #[[$100 $& $' Startups]]");
+});
+
+test('mentions inside $$math$$ are not offered', async () => {
+  const { mentionTerms, unlinkedMentions } = await import('../packages/graph-doctor/src/model.ts');
+  const pages = [{ uid: 'p1', title: 'Beta Decay' }];
+  const blocks = [{ uid: 'b1', text: '[[Beta Decay]]' }, { uid: 'b2', text: '$$\\text{Beta Decay} = x$$' }, { uid: 'b3', text: 'about Beta Decay' }];
+  assert.deepEqual(unlinkedMentions(blocks, mentionTerms(pages, blocks, new Map([['p1', 1]]))).map(m => m.blockUid), ['b3']);
+});

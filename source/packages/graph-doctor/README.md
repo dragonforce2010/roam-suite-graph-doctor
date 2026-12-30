@@ -16,7 +16,7 @@
 |---|---|---|---|---|
 | Finds the problems for you | – (you write the regex) | shows counts only | aliases only | **duplicates, broken refs, unresolved pages, unlinked mentions, empty and oversized pages** |
 | Fix with a preview | replace all | – | one link at a time | **word-level diff before anything is written** |
-| Undo | only right after the operation | – | – | **change log of your last 20 fixes, across reloads** |
+| Undo | only right after the operation | – | – | **change log of up to 20 fixes, across reloads** |
 | Stops new mess | – | – | – | **spelling guard when a variant page is created** |
 | Where you see it | a panel | inline counts | below the page | **chips under the page title, a review queue, a full report** |
 
@@ -51,19 +51,19 @@ Click **Review N one by one**. Each card shows its change as a diff. Keys: **A**
 
 ![Spelling guard](docs/media/guard.gif)
 
-When a new page differs from an existing one only by case, spacing or a plural ending, a toast offers **Use the established page**. One click re-points the reference and removes the new empty page; the change log can undo it.
+When a new page differs from an existing one only by case, spacing or a plural ending, a toast offers **Use the established page**. It previews the change, then re-points the reference and removes the new empty page; the change log can undo it.
 
 ### More
 
 - **Problems** — grouped into *Needs fixing* (counted in the score) and *Worth a look* (not scored). Rows show blocks as readable text, never raw `((uid))` markup; hover a row for **Fix** and **Ignore**.
 - **Tags** — every `#tag` with the number of blocks that use it, and **Use #design** where a tag is a spelling variant.
-- **Change log** — undo any of your last 20 fixes; blocks edited since are left alone and reported.
+- **Change log** — undo any of your last fixes (up to 20, fewer when they were very large); blocks edited since are left alone and stay in the log.
 - **⋯ menu** — copy a Markdown report, download a JSON report, try the sample page.
-- **Settings** — spelling guard, scan once when the graph opens, ignore daily notes, list isolated pages, list empty unreferenced pages (deletable), pages to ignore (`roam/*` always), restore ignored items, remove sample pages.
+- **Settings** — spelling guard, scan once when the graph opens (off by default above 5,000 pages), ignore daily notes, list isolated pages, list empty unreferenced pages (deletable), pages to ignore (`roam/*` always), restore ignored items, remove sample pages.
 
 ## What it writes
 
-Nothing until you click **Apply** (or press **A** in the queue). Each applied fix is recorded in the extension's settings — block UIDs with their old and new text — so it can be undone. The scan itself is read-only, and nothing leaves your browser.
+Nothing until you click **Apply** (or press **A** in the queue). Right before a change is written, the block is compared with the preview; if it changed in the meantime it is left alone and you are told. A page is deleted only while it is empty and nothing references it. Each applied fix is recorded in the extension's settings — block UIDs with their old and new text — so it can be undone. The scan itself is read-only, and nothing leaves your browser.
 
 ## Credits
 

@@ -1,8 +1,9 @@
 import { defineExtension } from '../../core/src/v2/runtime.tsx';
 import type { Ctx } from '../../core/src/v2/runtime.tsx';
-import { diagnose, DoctorView, lastResult, PageChips, readOptions, SettingsPanel, trySample } from './doctor.tsx';
+import { clearResult, diagnose, DoctorView, ignoredTitles, LARGE_GRAPH_PAGES, lastResult, PageChips, pageCount, readOptions, SettingsPanel, trySample } from './doctor.tsx';
+import { liveMerge } from './live.ts';
 import type { Summary } from './doctor.tsx';
-import { guardMatch, mergeChanges } from './model.ts';
+import { guardMatch } from './model.ts';
 
 const css = `
 .rgd-main{height:100%;overflow:auto}
@@ -94,8 +95,9 @@ const css = `
 
 export default defineExtension({
   id: 'roam-graph-doctor', prefix: 'rgd', title: ['Roam Suite：图谱医生', 'Roam Suite: Graph Doctor'], css,
-  settings: SettingsPanel,
+  settings: SettingsPanel, changeLog: true,
   setup(ctx) {
+    ctx.dispose(clearResult);
     const openDoctor = ctx.mainView('doctor', DoctorView);
     ctx.palette('打开图谱医生', 'Open Graph Doctor', () => openDoctor());
     ctx.pageMenu('检查此页面', 'Check this page', (_uid, title) => openDoctor(title));
@@ -121,17 +123,16 @@ export default defineExtension({
     document.addEventListener('rgd:summary', onSummary);
     ctx.dispose(() => document.removeEventListener('rgd:summary', onSummary));
 
-    const controller = new AbortController(); ctx.dispose(() => controller.abort());
     const idle = (window as any).requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 4000));
-    if (readOptions(ctx).dailyCheck) {
-      // A read-only scan once per load, when idle, gives the badge and page chips fresh data.
-      const handle = idle(() => { void diagnose(ctx, controller.signal, () => {}).catch(() => {}); }, { timeout: 30_000 });
+    // A read-only scan once per load, when idle, gives the badge and page chips fresh data. Large graphs opt in.
+    if (readOptions(ctx).dailyCheck ?? pageCount(ctx) <= LARGE_GRAPH_PAGES) {
+      const handle = idle(() => { void diagnose(ctx, ctx.signal, () => {}).catch(() => {}); }, { timeout: 30_000 });
       ctx.dispose(() => ((window as any).cancelIdleCallback ?? clearTimeout)(handle));
     }
 
     spellingGuard(ctx);
     // Scripting and E2E entry points (removed on unload).
-    (window as any).roamSuiteDoctor = { open: () => openDoctor(), sample: () => trySample(ctx), rescan: () => diagnose(ctx, new AbortController().signal, () => {}) };
+    (window as any).roamSuiteDoctor = { open: () => openDoctor(), sample: () => trySample(ctx), rescan: () => diagnose(ctx, ctx.signal, () => {}) };
     ctx.dispose(() => { delete (window as any).roamSuiteDoctor; });
   },
 });
@@ -146,7 +147,8 @@ function spellingGuard(ctx: Ctx) {
   const tick = async () => {
     if (document.hidden || !readOptions(ctx).spellingGuard) { since = Date.now(); return; }
     const from = since; since = Date.now();
-    const rows: [string, string][] = await ctx.api.data.async.q(`[:find ?uid ?t :where [?p :create/time ?c] [(> ?c ${from - 1500})] [?p :node/title ?t] [?p :block/uid ?uid]]`);
+    // Titles first: every block has a create time, only pages have a title.
+    const rows: [string, string][] = await ctx.api.data.async.q(`[:find ?uid ?t :where [?p :node/title ?t] [?p :create/time ?c] [(> ?c ${from - 1500})] [?p :block/uid ?uid]]`);
     for (const [uid, title] of rows) {
       if (seen.has(uid) || own.has(title)) continue; seen.add(uid);
       const pages: { uid: string; title: string }[] = lastResult?.data.pages ?? (await ctx.api.data.async.q('[:find ?uid ?t :where [?p :node/title ?t] [?p :block/uid ?uid]]')).map(([u, t]: [string, string]) => ({ uid: u, title: t }));
@@ -154,14 +156,10 @@ function spellingGuard(ctx: Ctx) {
       const match = guardMatch({ uid, title }, pages.some((p: { uid: string }) => p.uid === uid) ? pages : [...pages, { uid, title }], refs);
       if (!match) continue;
       ctx.toast(ctx.t(`新页面 [[${title}]] 与已有的 [[${match.title}]] 只差大小写或单复数。`, `New page [[${title}]] differs from [[${match.title}]] only by case or plural.`), 'warning', {
-        text: ctx.t(`改用 ${match.title}`, `Use ${match.title}`), icon: 'git-merge',
+        text: ctx.t(`改用 ${match.title}…`, `Use ${match.title}…`), icon: 'git-merge',
         onClick: async () => {
-          const blocks: [string, string, string][] = await ctx.api.data.async.q(`[:find ?u ?s ?pu :where [?p :block/uid "${uid}"] [?b :block/refs ?p] [?b :block/uid ?u] [?b :block/string ?s] [?b :block/page ?pg] [?pg :block/uid ?pu]]`);
-          const ownBlocks: [string][] = await ctx.api.data.async.q(`[:find ?u :where [?p :block/uid "${uid}"] [?b :block/page ?p] [?b :block/uid ?u]]`);
-          const graphBlocks = [...blocks.map(([u, s, pu]) => ({ uid: u, text: s, pageUid: pu })), ...ownBlocks.map(([u]) => ({ uid: u, text: '', pageUid: uid }))];
-          const changes = mergeChanges({ key: '', canonical: match, variants: [{ uid, title }], references: {} }, graphBlocks);
-          await ctx.writes.apply(ctx.t(`改用 [[${match.title}]]`, `Use [[${match.title}]]`), changes);
-          ctx.toast(ctx.t(`已改用 [[${match.title}]]。可在图谱医生的修改记录中撤销。`, `Now using [[${match.title}]]. Undo it from Graph Doctor's change log.`), 'success');
+          const group = { key: '', canonical: match, variants: [{ uid, title }], references: {} };
+          await ctx.writes.review(ctx.t(`改用 [[${match.title}]]`, `Use [[${match.title}]]`), liveMerge(ctx.api, group, ignoredTitles(ctx)));
         },
       }, 15000);
     }

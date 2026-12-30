@@ -105,7 +105,8 @@ export function Dock({ title, initial, t, onChange, onClose, mini, children }: {
         <Button minimal small icon={open ? 'minimize' : 'maximize'} title={open ? t('收起为迷你条', 'Collapse to a mini bar') : t('展开', 'Expand')} aria-label={open ? t('收起', 'Collapse') : t('展开', 'Expand')} onClick={toggle} />
         <Button minimal small icon="cross" title={t('关闭', 'Close')} aria-label={t('关闭', 'Close')} onClick={onClose} />
       </header>
-      {open && <div className="rs2-dock-body">{children}</div>}
+      {/* Collapsing only hides the body: taking a playing iframe out of the page would unload it. */}
+      <div className="rs2-dock-body" style={open ? undefined : { display: 'none' }}>{children}</div>
       {open && <div className="rs2-dock-resize" onPointerDown={drag('size')} aria-hidden />}
     </section>
   );
@@ -131,20 +132,20 @@ export function Diff({ before, after }: { before: string; after: string }) {
   return <span>{diffWords(before, after).map((p, i) => <span key={i} className={p.op === 'del' ? 'rs2-del' : p.op === 'add' ? 'rs2-add' : undefined}>{p.text}</span>)}</span>;
 }
 
-export function ChangeLine({ change, t }: { change: Change; t: T }) {
+export function ChangeLine({ change, t, withContent }: { change: Change; t: T; withContent?: boolean }) {
   switch (change.kind) {
     case 'update': return <div className="rs2-change"><Tag minimal>{t('修改', 'Edit')}</Tag> <Diff before={change.before} after={change.after} /></div>;
     case 'create': return <div className="rs2-change"><Tag minimal intent="success">{t('新增', 'Add')}</Tag> <span className="rs2-add">{change.string}</span></div>;
     case 'delete': return <div className="rs2-change"><Tag minimal intent="danger">{t('删除', 'Delete')}</Tag> <span className="rs2-del">{change.snapshot.string}</span>{change.snapshot.children.length ? <span className={Classes.TEXT_MUTED}> {t(`（含 ${change.snapshot.children.length} 个子块）`, ` (with ${change.snapshot.children.length} child blocks)`)}</span> : null}</div>;
     case 'move': return <div className="rs2-change"><Tag minimal>{t('移动', 'Move')}</Tag> {t('块移动到新位置', 'Block moves to a new position')}</div>;
     case 'rename-page': return <div className="rs2-change"><Tag minimal intent="warning">{t('页面改名', 'Rename page')}</Tag> <Diff before={change.before} after={change.after} /></div>;
-    case 'delete-page': return <div className="rs2-change"><Tag minimal intent="danger">{t('删除空页面', 'Delete empty page')}</Tag> <span className="rs2-del">{change.title}</span></div>;
+    case 'delete-page': return <div className="rs2-change"><Tag minimal intent="danger">{withContent ? t('删除页面', 'Delete page') : t('删除空页面', 'Delete empty page')}</Tag> <span className="rs2-del">{change.title}</span></div>;
     case 'create-page': return <div className="rs2-change"><Tag minimal intent="success">{t('新建页面', 'Create page')}</Tag> <span className="rs2-add">{change.title}</span></div>;
   }
 }
 
 const SHOWN = 200;
-export function ChangePreview({ t, label, changes, needsConfirm, onApply, onCancel }: { t: T; label: string; changes: Change[]; needsConfirm: boolean; onApply(): Promise<void>; onCancel(): void }) {
+export function ChangePreview({ t, label, changes, note, confirmLabel, needsConfirm, onApply, onCancel }: { t: T; label: string; changes: Change[]; note: string; confirmLabel?: string; needsConfirm: boolean; onApply(): Promise<void>; onCancel(): void }) {
   const [checked, setChecked] = useState(!needsConfirm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -152,15 +153,15 @@ export function ChangePreview({ t, label, changes, needsConfirm, onApply, onCanc
   return (
     <Dialog isOpen usePortal={false} onClose={busy ? undefined : onCancel} title={label} icon="eye-open" style={{ width: 'min(760px, 94vw)' }}>
       <div className={Classes.DIALOG_BODY}>
-        <p className="rs2-note"><Icon icon="undo" iconSize={12} />{t('先预览再应用；应用后可在“修改记录”里一键撤销。', 'Review, then apply. Every change can be undone from the change log.')}</p>
-        <div className="rs2-changes">{changes.slice(0, SHOWN).map((c, i) => <ChangeLine key={i} change={c} t={t} />)}</div>
+        <p className="rs2-note"><Icon icon={confirmLabel ? 'warning-sign' : 'undo'} iconSize={12} />{note}</p>
+        <div className="rs2-changes">{changes.slice(0, SHOWN).map((c, i) => <ChangeLine key={i} change={c} t={t} withContent={!!confirmLabel} />)}</div>
         {changes.length > SHOWN && <p className={Classes.TEXT_MUTED}>{t(`另有 ${changes.length - SHOWN} 项未显示。`, `${changes.length - SHOWN} more not shown.`)}</p>}
         {needsConfirm && <Checkbox checked={checked} onChange={e => setChecked((e.target as HTMLInputElement).checked)} label={t(`我已检查这 ${changes.length} 项修改`, `I have reviewed these ${changes.length} changes`)} />}
         {error && <Callout intent="danger">{error}</Callout>}
       </div>
       <div className={Classes.DIALOG_FOOTER}><div className={Classes.DIALOG_FOOTER_ACTIONS}>
         <Button onClick={onCancel} disabled={busy}>{t('取消', 'Cancel')}</Button>
-        <Button intent="primary" onClick={apply} loading={busy} disabled={!checked}>{t(`应用 ${changes.length} 项`, `Apply ${changes.length}`)}</Button>
+        <Button intent={confirmLabel ? 'danger' : 'primary'} onClick={apply} loading={busy} disabled={!checked}>{confirmLabel ?? t(`应用 ${changes.length} 项`, `Apply ${changes.length}`)}</Button>
       </div></div>
     </Dialog>
   );

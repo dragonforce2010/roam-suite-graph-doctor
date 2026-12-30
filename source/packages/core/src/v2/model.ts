@@ -5,7 +5,7 @@ export interface BlockSnapshot { uid: string; string: string; open?: boolean; he
 
 export type Change =
   | { kind: 'update'; uid: string; before: string; after: string }
-  | { kind: 'create'; uid: string; parent: string; order: number; string: string }
+  | { kind: 'create'; uid: string; parent: string; order: number; string: string; open?: boolean; heading?: number }
   | { kind: 'delete'; parent: string; order: number; snapshot: BlockSnapshot }
   | { kind: 'move'; uid: string; from: { parent: string; order: number }; to: { parent: string; order: number } }
   | { kind: 'rename-page'; uid: string; before: string; after: string }
@@ -33,7 +33,7 @@ export function inverse(changes: readonly Change[]): Change[] {
 export function expandRestores(changes: readonly Change[], deleted: ReadonlyMap<string, BlockSnapshot>): Change[] {
   const out: Change[] = [];
   const restore = (snap: BlockSnapshot, parent: string, order: number) => {
-    out.push({ kind: 'create', uid: snap.uid, parent, order, string: snap.string });
+    out.push({ kind: 'create', uid: snap.uid, parent, order, string: snap.string, ...(snap.open === false ? { open: false } : {}), ...(snap.heading ? { heading: snap.heading } : {}) });
     snap.children.forEach((child, i) => restore(child, snap.uid, i));
   };
   for (const change of changes) {
@@ -51,10 +51,19 @@ export function blockCount(changes: readonly Change[]): number {
 
 export const CONFIRM_THRESHOLD = 20;
 export const LOG_LIMIT = 20;
+/** Records hold full block text, so the log is bounded by size as well as by count. */
+export const LOG_CHARS = 200_000;
 
-/** Newest first, bounded, so the settings value stays small. */
+/** Newest first. Older records make room; the newest always stays, because it was promised to be undoable. */
 export function pushRecord(log: readonly ChangeRecord[], record: ChangeRecord): ChangeRecord[] {
-  return [record, ...log.filter(r => r.id !== record.id)].slice(0, LOG_LIMIT);
+  const out = [record];
+  let size = JSON.stringify(record).length;
+  for (const r of log.filter(r => r.id !== record.id).slice(0, LOG_LIMIT - 1)) {
+    size += JSON.stringify(r).length;
+    if (size > LOG_CHARS) break;
+    out.push(r);
+  }
+  return out;
 }
 
 /** Word-level diff for previews: unchanged, removed and added runs. */
@@ -80,18 +89,28 @@ export function diffWords(before: string, after: string): { text: string; op: 's
 }
 
 /**
- * Arguments of the `index`-th `{{name ...}}` component in a block string.
- * Accepts `{{name}}`, `{{name: a | b}}` and `{{[[name]]: a | b}}`.
+ * Arguments of every `{{name ...}}` component in a block string. Accepts `{{name}}`, `{{name: a | b}}`
+ * and `{{[[name]]: a | b}}`. A `|` or `}` inside a `[[page title]]` belongs to the title.
  */
-export function componentArgs(text: string, name: string, index = 0): string[] | null {
+export function components(text: string, name: string): string[][] {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`\\{\\{\\s*(?:\\[\\[${escaped}\\]\\]|${escaped})\\s*(?::([^}]*))?\\}\\}`, 'g');
-  let match: RegExpExecArray | null, i = 0;
-  while ((match = re.exec(text))) {
-    if (i++ === index) return (match[1] ?? '').split('|').map(s => s.trim()).filter(Boolean);
+  const open = new RegExp(`\\{\\{\\s*(?:\\[\\[${escaped}\\]\\]|${escaped})\\s*(:|(?=\\}\\}))`, 'g');
+  const out: string[][] = [];
+  for (let match = open.exec(text); match; match = open.exec(text)) {
+    const args = ['']; let depth = 0, i = open.lastIndex, closed = false;
+    while (i < text.length) {
+      const pair = text.slice(i, i + 2);
+      if (pair === '[[' || pair === ']]' && depth) { depth += pair === '[[' ? 1 : -1; args[args.length - 1] += pair; i += 2; continue; }
+      if (pair === '}}' && !depth) { closed = true; i += 2; break; }
+      if (text[i] === '|' && !depth) args.push(''); else args[args.length - 1] += text[i];
+      i++;
+    }
+    if (closed) { out.push(args.map(s => s.trim()).filter(Boolean)); open.lastIndex = i; }
   }
-  return null;
+  return out;
 }
+/** Arguments of the `index`-th `{{name ...}}` component, or null. */
+export const componentArgs = (text: string, name: string, index = 0): string[] | null => components(text, name)[index] ?? null;
 
 /** Relative luminance of a CSS rgb()/rgba() colour; null for transparent or unparsable. */
 export function luminance(color: string): number | null {

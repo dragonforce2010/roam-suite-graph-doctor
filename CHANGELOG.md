@@ -1,3 +1,16 @@
+# 1.1.1
+
+- Every fix is built from the graph as it is when you open it, and each block is compared with the preview right before it is written. Text that changed in the meantime is left alone and reported.
+- The review queue recomputes each item, so a second fix on a block keeps the first. Items with many changes open the full preview before anything is written.
+- A page is deleted only when it has no content and nothing references it at that moment. Spellings used inside other page titles, such as `[[[[Meeting]] notes]]`, stay.
+- The spelling guard shows a preview before it changes anything.
+- Remove sample pages asks first, and never touches a page that existed before the sample or that you use.
+- Shortcuts such as ⌘A no longer apply a fix in the queue, and a held key applies nothing.
+- Fixed: removing a broken reference changed the indentation of code in the same block; titles with `$` were garbled; words inside `$$math$$` were offered as links; `((important))` counted as a broken reference; titles that end in a space were not rewritten.
+- Ignored pages are ignored completely: blocks on them are neither reported nor changed. `roam/*` is always ignored.
+- The check after opening the graph is off by default in graphs with more than 5,000 pages.
+- The change log is limited in size, and what a partial undo could not restore stays in it.
+
 # 1.1.0
 
 - Page chips: problems on a page show under its title — another spelling exists, the page uses a variant, broken block references, unlinked mentions — each fixable in place with a preview.
