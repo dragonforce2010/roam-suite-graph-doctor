@@ -1,7 +1,8 @@
 import { defineExtension } from '../../core/src/v2/runtime.tsx';
 import type { Ctx } from '../../core/src/v2/runtime.tsx';
-import { clearResult, diagnose, DoctorView, ignoredTitles, LARGE_GRAPH_PAGES, lastResult, PageChips, pageCount, readOptions, SettingsPanel, trySample } from './doctor.tsx';
-import { liveMerge } from './live.ts';
+import { clearResult, contentWarning, diagnose, DoctorView, ignoredTitles, LARGE_GRAPH_PAGES, lastResult, PageChips, pageCount, readOptions, SettingsPanel, trySample } from './doctor.tsx';
+import { createdPages, liveMerge } from './live.ts';
+import { uidFromBlockId } from '../../core/src/v2/model.ts';
 import type { Summary } from './doctor.tsx';
 import { guardMatch } from './model.ts';
 
@@ -137,19 +138,31 @@ export default defineExtension({
   },
 });
 
-/** Watches for newly created pages and offers the established spelling, before the variant spreads. */
+/**
+ * Offers the established spelling for a page you just created, before the variant spreads. It looks at
+ * the blocks you edit and the page you have open, so its cost does not grow with the graph.
+ */
 function spellingGuard(ctx: Ctx) {
   const own = new Set<string>();
   const onOwn = (e: Event) => { for (const t of (e as CustomEvent<string[]>).detail) own.add(t); };
   document.addEventListener('rs2:own-pages', onOwn);
+  // Checks left per edited block: Roam saves the last words a moment after the cursor leaves.
+  const edited = new Map<string, number>();
+  const onFocus = (e: Event) => {
+    const el = e.target as HTMLElement, uid = el.classList?.contains('rm-block-input') ? uidFromBlockId(el.id) : null;
+    if (uid) edited.set(uid, 2);
+  };
+  document.addEventListener('focusin', onFocus); document.addEventListener('focusout', onFocus);
   let since = Date.now();
   const seen = new Set<string>();
   const tick = async () => {
-    if (document.hidden || !readOptions(ctx).spellingGuard) { since = Date.now(); return; }
-    const from = since; since = Date.now();
-    // Titles first: every block has a create time, only pages have a title.
-    const rows: [string, string][] = await ctx.api.data.async.q(`[:find ?uid ?t :where [?p :node/title ?t] [?p :create/time ?c] [(> ?c ${from - 1500})] [?p :block/uid ?uid]]`);
-    for (const [uid, title] of rows) {
+    if (document.hidden || !readOptions(ctx).spellingGuard) { since = Date.now(); edited.clear(); return; }
+    const from = since - 1500; since = Date.now();
+    const uids = new Set(edited.keys());
+    for (const [uid, left] of edited) if (left > 1) edited.set(uid, left - 1); else edited.delete(uid);
+    const focused = ctx.api.ui.getFocusedBlock()?.['block-uid'], shown = await ctx.api.ui.mainWindow.getOpenPageOrBlockUid();
+    for (const uid of [focused, shown]) if (uid) uids.add(uid);
+    for (const { uid, title } of createdPages(ctx.api, uids, from)) {
       if (seen.has(uid) || own.has(title)) continue; seen.add(uid);
       const pages: { uid: string; title: string }[] = lastResult?.data.pages ?? (await ctx.api.data.async.q('[:find ?uid ?t :where [?p :node/title ?t] [?p :block/uid ?uid]]')).map(([u, t]: [string, string]) => ({ uid: u, title: t }));
       const refs = lastResult?.data.refCount ?? new Map<string, number>();
@@ -159,11 +172,11 @@ function spellingGuard(ctx: Ctx) {
         text: ctx.t(`改用 ${match.title}…`, `Use ${match.title}…`), icon: 'git-merge',
         onClick: async () => {
           const group = { key: '', canonical: match, variants: [{ uid, title }], references: {} };
-          await ctx.writes.review(ctx.t(`改用 [[${match.title}]]`, `Use [[${match.title}]]`), liveMerge(ctx.api, group, ignoredTitles(ctx)));
+          await ctx.writes.review(ctx.t(`改用 [[${match.title}]]`, `Use [[${match.title}]]`), liveMerge(ctx.api, group, ignoredTitles(ctx)), contentWarning(ctx, group));
         },
       }, 15000);
     }
   };
   const timer = window.setInterval(() => void tick().catch(() => {}), 4000);
-  ctx.dispose(() => { clearInterval(timer); document.removeEventListener('rs2:own-pages', onOwn); });
+  ctx.dispose(() => { clearInterval(timer); document.removeEventListener('rs2:own-pages', onOwn); document.removeEventListener('focusin', onFocus); document.removeEventListener('focusout', onFocus); });
 }

@@ -48,7 +48,8 @@ export interface Ctx {
 }
 export interface SafeWrites {
   /** Shows the preview; resolves with what was applied, or null when cancelled. */
-  review(label: string, changes: Change[]): Promise<Applied | null>;
+  /** `warning`: what the changes themselves do not show. */
+  review(label: string, changes: Change[], warning?: string): Promise<Applied | null>;
   /** Applies the changes that still match the live graph and reports the others in `skipped`. */
   apply(label: string, changes: Change[]): Promise<Applied>;
   undo(recordId: string): Promise<{ undone: number; conflicts: number }>;
@@ -152,12 +153,12 @@ export function defineExtension(def: ExtensionDefinition) {
         save: async log => { if (def.changeLog) await settings.set(logKey, log); else session = log; },
       });
       /** Shows a preview; resolves with the result of `onApply`, or null when cancelled. */
-      const preview = <R,>(labelText: string, changes: Change[], note: string, onApply: () => Promise<R>, confirmLabel?: string) => new Promise<R | null>(resolve => {
+      const preview = <R,>(labelText: string, changes: Change[], note: string, onApply: () => Promise<R>, confirmLabel?: string, warning?: string) => new Promise<R | null>(resolve => {
         const host = root('rs2-overlay-host'); document.body.append(host);
         let settled = false;
         const finish = (r: R | null) => { if (settled) return; settled = true; forget(); off(); host.remove(); roots.delete(host); resolve(r); };
         const forget = dispose(() => finish(null));
-        const off = mount(host, <ChangePreview t={t} label={labelText} changes={changes} note={note} confirmLabel={confirmLabel} needsConfirm={blockCount(changes) > CONFIRM_THRESHOLD}
+        const off = mount(host, <ChangePreview t={t} label={labelText} changes={changes} note={note} warning={warning} confirmLabel={confirmLabel} needsConfirm={blockCount(changes) > CONFIRM_THRESHOLD}
           onCancel={() => finish(null)} onApply={async () => finish(await onApply())} />);
       });
       const undoToast = (record: ChangeRecord) => ({ text: t('撤销', 'Undo'), icon: 'undo', onClick: guard(async () => {
@@ -170,7 +171,7 @@ export function defineExtension(def: ExtensionDefinition) {
           if (!store.log().some(r => r.id === recordId)) throw new Error(t('找不到这条修改记录。', 'That change is no longer in the log.'));
           return store.undo(recordId);
         },
-        review(labelText, changes) {
+        review(labelText, changes, warning) {
           if (!changes.length) { ctx.toast(t('没有需要修改的内容。', 'Nothing to change.')); return Promise.resolve(null); }
           const note = def.changeLog ? t('先预览再应用；应用后可在“修改记录”里一键撤销。', 'Review, then apply. Every change can be undone from the change log.')
             : t('先预览再应用；应用后可在提示里撤销，也可按 ⌘Z / Ctrl+Z。', 'Review, then apply. Undo it from the message that follows, or with ⌘Z / Ctrl+Z.');
@@ -180,7 +181,7 @@ export function defineExtension(def: ExtensionDefinition) {
             if (rec.skipped.length) ctx.toast(t(`${rec.skipped.length} 项在预览后有变化，已跳过；完成 ${rec.changes.length} 项。`, `${rec.skipped.length} changed in the meantime and were left alone; ${rec.changes.length} applied.`), 'warning', action);
             else ctx.toast(t(`已完成：${labelText}`, `Done: ${labelText}`), 'success', action);
             return rec;
-          });
+          }, undefined, warning);
         },
       };
 
@@ -366,7 +367,8 @@ export function defineExtension(def: ExtensionDefinition) {
         shortcuts(items) {
           const open = () => {
             const host = root('rs2-overlay-host'); document.body.append(host);
-            const close = () => { off(); host.remove(); roots.delete(host); };
+            const close = () => { forget(); off(); host.remove(); roots.delete(host); };
+            const forget = dispose(close);
             const off = mount(host, <ShortcutSheet t={t} title={t(`${def.title[0].replace(/^Roam Suite：/, '')} · 快捷键`, `${def.title[1].replace(/^Roam Suite: /, '')} · Keyboard shortcuts`)} items={items} onClose={close} />);
           };
           ctx.palette('快捷键一览', 'Keyboard shortcuts', open);

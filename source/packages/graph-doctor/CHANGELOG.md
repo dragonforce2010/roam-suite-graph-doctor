@@ -1,3 +1,14 @@
+# 1.1.2
+
+- Fixed: when one title contains another (`Project Nimbus`, `Project Nimbus Launch`), linking mentions garbled the text. Only the longest title is linked now.
+- Fixed: mentions inside queries, `:q` and `:hiccup` blocks, nested components and some code were offered as links.
+- Fixed: `((follow-up))`, `((2024-2025))` and other words or numbers in double parentheses counted as broken references.
+- Removing a broken reference also removes the embed that held nothing else.
+- A merge says when a spelling has content of its own, which stays on its page.
+- Ignoring an item updates the list at once, without reading the graph again.
+- The spelling guard looks at the blocks you edit and the page you have open instead of all page titles. Spellings created in other ways are found by the next scan.
+- Fixed: an open shortcut sheet stayed on screen after unloading.
+
 # 1.1.1
 
 - Every fix is built from the graph as it is when you open it, and each block is compared with the preview right before it is written. Text that changed in the meantime is left alone and reported.

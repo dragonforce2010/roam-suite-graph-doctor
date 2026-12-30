@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyzeGraph, scanGraph, defaultOptions, excluded, isJournal } from '../packages/graph-health/src/analyze.ts';
 const pages = [{ uid: 'page00001', title: 'Source' }, { uid: 'page00002', title: 'Empty' }, { uid: 'page00003', title: 'Island' }, { uid: 'page00004', title: 'December 1st, 2026' }, { uid: 'page00005', title: 'namespace' }, { uid: 'page00006', title: 'namespace/child' }, { uid: 'page00007', title: 'roam/js' }];
-const blocks = [{ uid: 'block0001', text: '[[Empty]] [[Empty]] ((missing01)) `((missing02))` [[absent]]', pageUid: 'page00001' }, { uid: 'block0002', text: 'content', pageUid: 'page00003' }, { uid: 'block0003', text: '((missing03))', pageUid: 'page00007' }];
+const blocks = [{ uid: 'block0001', text: '[[Empty]] [[Empty]] ((m1Ssing01)) `((missing02))` [[absent]]', pageUid: 'page00001' }, { uid: 'block0002', text: 'content', pageUid: 'page00003' }, { uid: 'block0003', text: '((missing03))', pageUid: 'page00007' }];
 
 test('health finds missing targets and empty referenced pages without treating candidates as proven errors', () => {
   const report = analyzeGraph(pages, blocks);
   assert.equal(report.scannedPages, 7); assert.equal(report.scannedBlocks, 3); assert.equal(report.excludedPages, 2);
-  assert.deepEqual(report.findings.filter(item => item.kind === 'invalid-block-reference').map(item => item.target), ['missing01']);
+  assert.deepEqual(report.findings.filter(item => item.kind === 'invalid-block-reference').map(item => item.target), ['m1Ssing01']);
   assert.deepEqual(report.findings.filter(item => item.kind === 'missing-page-reference').map(item => item.target), ['absent']);
   assert.deepEqual(report.findings.filter(item => item.kind === 'empty-referenced-page').map(item => [item.title, item.references]), [['Empty', 1]]);
   assert.deepEqual(report.findings.filter(item => item.kind === 'orphan-candidate').map(item => item.title), ['Island', 'namespace/child']);
@@ -30,7 +30,7 @@ test('async scan matches sync scan and supports cancellation without partial-suc
   await assert.rejects(scanGraph(pages, blocks, defaultOptions, controller.signal, () => {}), { name: 'AbortError' });
 });
 test('a page referenced only from an excluded journal is not an orphan',()=>{
-  const report=analyzeGraph([{uid:'journal01',title:'December 1st, 2026'},{uid:'topic0001',title:'Topic'}],[{uid:'block0001',pageUid:'journal01',text:'[[Topic]] ((missing01))'}]);
+  const report=analyzeGraph([{uid:'journal01',title:'December 1st, 2026'},{uid:'topic0001',title:'Topic'}],[{uid:'block0001',pageUid:'journal01',text:'[[Topic]] ((m1Ssing01))'}]);
   assert.equal(report.findings.some(f=>f.kind==='orphan-candidate' && f.uid==='topic0001'),false);
   assert.equal(report.findings.some(f=>f.kind==='invalid-block-reference'),false);
   assert.equal(report.findings.find(f=>f.kind==='empty-referenced-page')?.references,1);
@@ -65,6 +65,13 @@ test('pages used only as #tags are labels, not empty referenced pages', () => {
 // Review of Depot PR #1606.
 test('nine-letter words in double parentheses are not broken references; roam/* pages are never reported', () => {
   const pages = [{ uid: 'p1', title: 'P' }, { uid: 'p2', title: 'roam/render' }];
-  const blocks = [{ uid: 'b1', text: '((important)) ((Important)) ((gonegone1))', pageUid: 'p1' }, { uid: 'b2', text: '((gonegone2))', pageUid: 'p2' }];
-  assert.deepEqual(analyzeGraph(pages, blocks).findings.filter(f => f.kind === 'invalid-block-reference').map(f => f.target), ['gonegone1']);
+  const blocks = [{ uid: 'b1', text: '((important)) ((Important)) ((g0neG0ne1))', pageUid: 'p1' }, { uid: 'b2', text: '((g0neG0ne2))', pageUid: 'p2' }];
+  assert.deepEqual(analyzeGraph(pages, blocks).findings.filter(f => f.kind === 'invalid-block-reference').map(f => f.target), ['g0neG0ne1']);
+});
+
+test('ordinary words and numbers in double parentheses are not broken references', () => {
+  const prose = ['follow-up', 'long-term', '2024-2025', 'important', 'Follow-Up', 'READ-ONLY', 'end_users', 'chapter10', 'Section-2', '2nd-draft', '555-01234'];
+  const uids = ['g0neG0ne1', 'xK3_dQ-9a', 'aB-cD3eFg', '-Nq7XbT2z', 'r7sampLx1'];
+  const blocks = [...prose, ...uids].map((ref, i) => ({ uid: `b${i}`, text: `see ((${ref}))`, pageUid: 'p1' }));
+  assert.deepEqual(analyzeGraph([{ uid: 'p1', title: 'P' }], blocks).findings.filter(f => f.kind === 'invalid-block-reference').map(f => f.target), uids);
 });

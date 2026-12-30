@@ -43,6 +43,7 @@ export const v2Css = `
 .rs2-change>.bp3-tag{flex:0 0 auto}
 .rs2-del{background:var(--rs-danger-soft);color:var(--rs-danger);text-decoration:line-through;text-decoration-thickness:1px;border-radius:3px;padding:0 2px}
 .rs2-add{background:var(--rs-success-soft);color:var(--rs-success);border-radius:3px;padding:0 2px}
+.rs2-warning{display:flex;gap:8px;align-items:flex-start;margin:8px 0;padding:8px 10px;border-radius:var(--rs-radius-sm);background:var(--rs-warning-soft);color:var(--rs-fg);font-size:12px;line-height:1.5}.rs2-warning .bp3-icon{color:var(--rs-warning);margin-top:3px}
 .rs2-changes{max-height:52vh;overflow:auto;margin:6px 0 10px}
 .rs2-note{display:flex;gap:8px;align-items:center;color:var(--rs-muted);font-size:12px;margin:0 0 6px}
 .rs2-shortcuts{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;align-items:center;font-size:13px}
@@ -145,7 +146,7 @@ export function ChangeLine({ change, t, withContent }: { change: Change; t: T; w
 }
 
 const SHOWN = 200;
-export function ChangePreview({ t, label, changes, note, confirmLabel, needsConfirm, onApply, onCancel }: { t: T; label: string; changes: Change[]; note: string; confirmLabel?: string; needsConfirm: boolean; onApply(): Promise<void>; onCancel(): void }) {
+export function ChangePreview({ t, label, changes, note, warning, confirmLabel, needsConfirm, onApply, onCancel }: { t: T; label: string; changes: Change[]; note: string; warning?: string; confirmLabel?: string; needsConfirm: boolean; onApply(): Promise<void>; onCancel(): void }) {
   const [checked, setChecked] = useState(!needsConfirm);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -154,6 +155,7 @@ export function ChangePreview({ t, label, changes, note, confirmLabel, needsConf
     <Dialog isOpen usePortal={false} onClose={busy ? undefined : onCancel} title={label} icon="eye-open" style={{ width: 'min(760px, 94vw)' }}>
       <div className={Classes.DIALOG_BODY}>
         <p className="rs2-note"><Icon icon={confirmLabel ? 'warning-sign' : 'undo'} iconSize={12} />{note}</p>
+        {warning && <p className="rs2-warning"><Icon icon="warning-sign" iconSize={12} />{warning}</p>}
         <div className="rs2-changes">{changes.slice(0, SHOWN).map((c, i) => <ChangeLine key={i} change={c} t={t} withContent={!!confirmLabel} />)}</div>
         {changes.length > SHOWN && <p className={Classes.TEXT_MUTED}>{t(`另有 ${changes.length - SHOWN} 项未显示。`, `${changes.length - SHOWN} more not shown.`)}</p>}
         {needsConfirm && <Checkbox checked={checked} onChange={e => setChecked((e.target as HTMLInputElement).checked)} label={t(`我已检查这 ${changes.length} 项修改`, `I have reviewed these ${changes.length} changes`)} />}

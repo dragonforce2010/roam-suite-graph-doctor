@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { duplicateGroups, healthScore, mergeChanges, removeBlockRef, removeBrokenRefChanges, rewriteReferences, tagInventory, variantKey } from '../packages/graph-doctor/src/model.ts';
+import { duplicateGroups, healthScore, linkMentionChanges, mentionTerms, mergeChanges, removeBlockRef, removeBrokenRefChanges, rewriteReferences, tagInventory, unlinkedMentions, variantKey } from '../packages/graph-doctor/src/model.ts';
 
 const page = (uid: string, title: string) => ({ uid, title });
 
@@ -47,11 +47,11 @@ test('merge builds one update per referencing block, previewable and reversible'
 });
 
 test('broken block refs are removed without leaving stray spaces', () => {
-  assert.equal(removeBlockRef('See the summary in ((dmgone001)) — that block was deleted', 'dmgone001'), 'See the summary in — that block was deleted');
-  assert.equal(removeBlockRef('x ((dmgone001)), y', 'dmgone001'), 'x, y');
-  assert.equal(removeBlockRef('`((dmgone001))` stays in code', 'dmgone001'), '`((dmgone001))` stays in code');
-  assert.deepEqual(removeBrokenRefChanges([{ uid: 'b00000001', text: 'a ((gone00001)) b ((gone00002))', target: 'gone00001' }, { uid: 'b00000001', text: 'a ((gone00001)) b ((gone00002))', target: 'gone00002' }]),
-    [{ kind: 'update', uid: 'b00000001', before: 'a ((gone00001)) b ((gone00002))', after: 'a b' }]);
+  assert.equal(removeBlockRef('See the summary in ((dmG0ne0x1)) — that block was deleted', 'dmG0ne0x1'), 'See the summary in — that block was deleted');
+  assert.equal(removeBlockRef('x ((dmG0ne0x1)), y', 'dmG0ne0x1'), 'x, y');
+  assert.equal(removeBlockRef('`((dmG0ne0x1))` stays in code', 'dmG0ne0x1'), '`((dmG0ne0x1))` stays in code');
+  assert.deepEqual(removeBrokenRefChanges([{ uid: 'b00000001', text: 'a ((g0Ne0x01x)) b ((g0Ne0x02x))', target: 'g0Ne0x01x' }, { uid: 'b00000001', text: 'a ((g0Ne0x01x)) b ((g0Ne0x02x))', target: 'g0Ne0x02x' }]),
+    [{ kind: 'update', uid: 'b00000001', before: 'a ((g0Ne0x01x)) b ((g0Ne0x02x))', after: 'a b' }]);
 });
 
 test('health score counts only certain problems', () => {
@@ -134,8 +134,8 @@ test('score history keeps one entry per day and the newest 120 days', async () =
 
 test('snippets render references as parts, never as raw markup (seen in Roam: rows showed ((uid)))', async () => {
   const { snippetParts } = await import('../packages/graph-doctor/src/model.ts');
-  assert.deepEqual(snippetParts('See the summary in ((dmgone001)) — **today** with [[Mia]] #design', 'dmgone001'), [
-    { kind: 'text', text: 'See the summary in ' }, { kind: 'broken', text: 'dmgone001' }, { kind: 'text', text: ' — ' }, { kind: 'bold', text: 'today' },
+  assert.deepEqual(snippetParts('See the summary in ((dmG0ne0x1)) — **today** with [[Mia]] #design', 'dmG0ne0x1'), [
+    { kind: 'text', text: 'See the summary in ' }, { kind: 'broken', text: 'dmG0ne0x1' }, { kind: 'text', text: ' — ' }, { kind: 'bold', text: 'today' },
     { kind: 'text', text: ' with ' }, { kind: 'page', text: 'Mia' }, { kind: 'text', text: ' ' }, { kind: 'tag', text: 'design' },
   ]);
   assert.deepEqual(snippetParts('Health [[[TEST] Empty]]'), [{ kind: 'text', text: 'Health ' }, { kind: 'page', text: '[TEST] Empty' }]);
@@ -165,11 +165,11 @@ test('mention quotes read as prose, not markup', async () => {
 
 // Review of Depot PR #1606: text damaged by rewrites.
 test('removing a broken reference changes only the spaces next to it', () => {
-  const code = 'Run ((gonegone1)) this:\n```js\nif (x) {\n    y();  // two  spaces\n}\n```\n  - indented';
-  assert.equal(removeBlockRef(code, 'gonegone1'), code.replace('((gonegone1)) ', ''));
-  assert.equal(removeBlockRef('a ((gonegone1)), b', 'gonegone1'), 'a, b');
-  assert.equal(removeBlockRef('  ((gonegone1)) a\n((gonegone1))\nb ((gonegone1))', 'gonegone1'), '  a\n\nb');
-  assert.equal(removeBlockRef('x ((gonegone1)) ((gonegone1)) y', 'gonegone1'), 'x y');
+  const code = 'Run ((g0neG0ne1)) this:\n```js\nif (x) {\n    y();  // two  spaces\n}\n```\n  - indented';
+  assert.equal(removeBlockRef(code, 'g0neG0ne1'), code.replace('((g0neG0ne1)) ', ''));
+  assert.equal(removeBlockRef('a ((g0neG0ne1)), b', 'g0neG0ne1'), 'a, b');
+  assert.equal(removeBlockRef('  ((g0neG0ne1)) a\n((g0neG0ne1))\nb ((g0neG0ne1))', 'g0neG0ne1'), '  a\n\nb');
+  assert.equal(removeBlockRef('x ((g0neG0ne1)) ((g0neG0ne1)) y', 'g0neG0ne1'), 'x y');
 });
 
 test('titles with $ survive a rewrite as attribute, alias, link and tag', () => {
@@ -181,4 +181,51 @@ test('mentions inside $$math$$ are not offered', async () => {
   const pages = [{ uid: 'p1', title: 'Beta Decay' }];
   const blocks = [{ uid: 'b1', text: '[[Beta Decay]]' }, { uid: 'b2', text: '$$\\text{Beta Decay} = x$$' }, { uid: 'b3', text: 'about Beta Decay' }];
   assert.deepEqual(unlinkedMentions(blocks, mentionTerms(pages, blocks, new Map([['p1', 1]]))).map(m => m.blockUid), ['b3']);
+});
+
+// Second review of Depot PR #1606.
+const linkable = (texts: string[], titles: string[]) => {
+  const pages = titles.map((title, i) => page(`p0000000${i}`, title));
+  const blocks = [{ uid: 'links', text: titles.map(t => `[[${t}]]`).join(' '), pageUid: 'x' }, ...texts.map((text, i) => ({ uid: `t${i}`, text, pageUid: 'x' }))];
+  return linkMentionChanges(unlinkedMentions(blocks, mentionTerms(pages, blocks, new Map(pages.map(p => [p.uid, 1])))));
+};
+const linkedText = (text: string, titles: string[]) => { const [c] = linkable([text], titles); return c?.kind === 'update' ? c.after : text; };
+
+test('overlapping titles: only the longest is linked, and a separate short one still is', () => {
+  const titles = ['Project Nimbus', 'Project Nimbus Launch'];
+  assert.equal(linkedText('Prep for Project Nimbus Launch on Friday', titles), 'Prep for [[Project Nimbus Launch]] on Friday');
+  assert.equal(linkedText('Project Nimbus Launch is part of Project Nimbus', titles), '[[Project Nimbus Launch]] is part of [[Project Nimbus]]');
+  assert.equal(linkedText('Ana Lopez Garcia Trust', ['Ana Lopez Garcia', 'Lopez Garcia Trust']), 'Ana [[Lopez Garcia Trust]]');
+  // The words belong to the longer title even when that one is already linked here.
+  assert.equal(linkedText('[[Project Nimbus Launch]]: Project Nimbus Launch is on', titles), '[[Project Nimbus Launch]]: Project Nimbus Launch is on');
+});
+
+test('mentions that overlap are never written over each other', () => {
+  const before = 'Prep for Project Nimbus Launch on Friday', at = { blockUid: 'b1', before, start: 9, pageUid: 'p' };
+  assert.deepEqual(linkMentionChanges([{ ...at, end: 23, text: 'Project Nimbus', title: 'Project Nimbus' }, { ...at, end: 30, text: 'Project Nimbus Launch', title: 'Project Nimbus Launch' }]),
+    [{ kind: 'update', uid: 'b1', before, after: 'Prep for [[Project Nimbus Launch]] on Friday' }]);
+});
+
+test('mentions inside queries, components and code are left alone', () => {
+  for (const text of [
+    ':q [:find ?b :where [?b :block/string "Ana Lopez"]]', ':hiccup [:div "Ana Lopez"]',
+    '{{[[query]]: {and: {search: Ana Lopez} [[x]]}}}', '{{[[query]]: {or: {and: [[x]] {not: [[y]]}} {search: Ana Lopez}}}}', '{{[[query]]: {and: Ana Lopez',
+    '😀😀😀😀😀😀😀😀😀😀 see `Ana Lopez`', '👩‍💻 `x` and `Ana Lopez`', '```js\nconst a = "Ana Lopez"```', 'Run ```js\nAna Lopez``` now', '```js\na```\n```js\nAna Lopez\n```', '`two\nAna Lopez lines`',
+  ]) assert.deepEqual(linkable([text], ['Ana Lopez']), [], text);
+  assert.equal(linkedText('😀 {{[[TODO]]}} call Ana Lopez, `code`', ['Ana Lopez']), '😀 {{[[TODO]]}} call [[Ana Lopez]], `code`');
+  assert.equal(linkedText('{{[[query]]: {and: [[x]]}}} for Ana Lopez', ['Ana Lopez']), '{{[[query]]: {and: [[x]]}}} for [[Ana Lopez]]');
+});
+
+test('letters that grow in lower case do not shift the link', () => {
+  assert.equal(linkedText('İİİ met Ana Lopez today', ['Ana Lopez']), 'İİİ met [[Ana Lopez]] today');
+  assert.equal(linkedText('in İzmir Plan today', ['İzmir Plan']), 'in [[İzmir Plan]] today');
+});
+
+test('removing a reference that fills an embed removes the embed', () => {
+  const uid = 'g0neG0ne1';
+  assert.equal(removeBlockRef(`See {{[[embed]]: ((${uid}))}} below`, uid), 'See below');
+  assert.equal(removeBlockRef(`{{embed: ((${uid})) }}`, uid), '');
+  assert.equal(removeBlockRef(`{{[[embed-path]]: ((${uid}))}}, then ((${uid}))`, uid), ', then');
+  assert.equal(removeBlockRef(`{{[[query]]: {and: [[x]] ((${uid}))}}}`, uid), '{{[[query]]: {and: [[x]] }}}');
+  assert.equal(removeBlockRef('{{[[embed]]: ((abcD3fghi))}}', uid), '{{[[embed]]: ((abcD3fghi))}}');
 });

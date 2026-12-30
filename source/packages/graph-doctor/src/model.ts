@@ -64,7 +64,7 @@ function outsideCode(text: string, fn: (part: string) => string): string {
   return text.split(/(```[\s\S]*?```|`[^`\n]*`)/g).map((part, i) => i % 2 ? part : fn(part)).join('');
 }
 
-/** Removes `((uid))` outside code and tidies the spaces it leaves. */
+/** Removes `((uid))` outside code and tidies the spaces it leaves. An embed or other component that holds nothing else goes with it. */
 export function removeBlockRef(text: string, uid: string): string {
   let out = '', cursor = 0, removed = false;
   // Only the spaces next to a removed reference change; indentation and code elsewhere stay as they are.
@@ -78,7 +78,9 @@ export function removeBlockRef(text: string, uid: string): string {
   };
   for (const ref of extractReferences(text)) {
     if (ref.kind !== 'block' || ref.value !== uid) continue;
-    join(text.slice(cursor, ref.start)); cursor = ref.end; removed = true;
+    const open = /\{\{\s*(?:\[\[[^[\]]+\]\]|[\w-]+)\s*:\s*$/.exec(text.slice(cursor, ref.start)), close = /^\s*\}\}/.exec(text.slice(ref.end));
+    const whole = open && close;
+    join(text.slice(cursor, whole ? cursor + open.index : ref.start)); cursor = whole ? ref.end + close[0].length : ref.end; removed = true;
   }
   join(text.slice(cursor));
   return out;
@@ -136,7 +138,7 @@ export interface Diagnosis { report: HealthReport; duplicates: DuplicateGroup[];
  * 0–100. Only certain problems count: broken block refs, unresolved pages, duplicate spellings.
  * Empty and isolated pages are listed for review but never lower the score.
  */
-export function healthScore(report: HealthReport, duplicates: readonly DuplicateGroup[]): { score: number; certain: number; review: number } {
+export function healthScore(report: Pick<HealthReport, 'findings' | 'scannedPages'>, duplicates: readonly DuplicateGroup[]): { score: number; certain: number; review: number } {
   const certainFindings = report.findings.filter(f => f.kind === 'invalid-block-reference' || f.kind === 'missing-page-reference').length;
   const dupVariants = duplicates.reduce((n, g) => n + g.variants.length, 0);
   const certain = certainFindings + dupVariants;
@@ -166,7 +168,9 @@ export function tagInventory(blocks: readonly GraphBlock[], pages: readonly Grap
 
 export interface MentionTerm { pageUid: string; title: string; alias: boolean; exact: boolean }
 const word = /[\p{L}\p{N}]+/gu;
-const firstWord = (s: string) => (s.match(/[\p{L}\p{N}]+/u)?.[0] ?? '').toLowerCase();
+/** Lower case with every offset unchanged: a few letters, such as İ, would grow. */
+const fold = (s: string) => { const lower = s.toLowerCase(); return lower.length === s.length ? lower : s.split('').map(c => (c.toLowerCase().length === 1 ? c.toLowerCase() : c)).join(''); };
+const firstWord = (folded: string) => folded.match(/[\p{L}\p{N}]+/u)?.[0] ?? '';
 const isWordChar = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
 const joins = (c: string | undefined) => !!c && (isWordChar(c) || /[-/_.@]/.test(c));
 
@@ -187,12 +191,12 @@ export function mentionTerms(pages: readonly GraphPage[], blocks: readonly Graph
   }
   // A one-word, all-lowercase title ("roadmap", "feedback") is a category, not a name worth linking in prose.
   const usable = (t: string) => t.trim().length >= 4 && /\p{L}/u.test(t) && !BUILTIN_PAGES.has(t) && !isJournal(t) && !ignored(t) && !attributes.has(t) && linked.has(t) && !(!/\s/.test(t.trim()) && t === t.toLowerCase());
-  for (const p of pages) if ((referenceCount.get(p.uid) ?? 0) > 0 && usable(p.title)) terms.set(p.title.toLowerCase(), { pageUid: p.uid, title: p.title, alias: false, exact: !/\s/.test(p.title.trim()) });
+  for (const p of pages) if ((referenceCount.get(p.uid) ?? 0) > 0 && usable(p.title)) terms.set(fold(p.title), { pageUid: p.uid, title: p.title, alias: false, exact: !/\s/.test(p.title.trim()) });
   for (const b of blocks) {
     if (!b.text.includes('](')) continue;
     for (const m of b.text.matchAll(aliasRe)) {
-      const target = byTitle.get(m[2]); const key = m[1].trim().toLowerCase();
-      if (target && key !== target.title.toLowerCase() && !terms.has(key) && usable(target.title) && firstWord(key)) terms.set(key, { pageUid: target.uid, title: target.title, alias: true, exact: false });
+      const target = byTitle.get(m[2]); const key = fold(m[1].trim());
+      if (target && key !== fold(target.title) && !terms.has(key) && usable(target.title) && firstWord(key)) terms.set(key, { pageUid: target.uid, title: target.title, alias: true, exact: false });
     }
   }
   return terms;
@@ -200,42 +204,58 @@ export function mentionTerms(pages: readonly GraphPage[], blocks: readonly Graph
 
 export interface Mention { blockUid: string; before: string; start: number; end: number; text: string; title: string; pageUid: string }
 
-/** Plain-text occurrences of a term outside links, tags, code and URLs, in blocks that do not already link the page. */
+/**
+ * Plain-text occurrences of a term outside links, tags, code, queries and URLs, in blocks that do not
+ * already link the page. Where titles overlap, the words belong to the longest one.
+ */
 export function unlinkedMentions(blocks: readonly GraphBlock[], terms: ReadonlyMap<string, MentionTerm>, limit = 2000): Mention[] {
   const byFirst = new Map<string, string[]>();
   for (const key of terms.keys()) { const f = firstWord(key); if (f) byFirst.set(f, [...(byFirst.get(f) ?? []), key]); }
   const out: Mention[] = [];
   for (const b of blocks) {
     if (out.length >= limit) break;
-    const lower = b.text.toLowerCase();
-    let masked: boolean[] | null = null, linked: Set<string> | null = null;
+    const lower = fold(b.text);
+    let masked: boolean[] | null = null;
+    const hits: { start: number; end: number; term: MentionTerm }[] = [];
+    for (const w of lower.matchAll(word)) for (const key of byFirst.get(w[0]) ?? []) {
+      const start = w.index!, end = start + key.length, term = terms.get(key)!;
+      if (!lower.startsWith(key, start) || joins(b.text[end]) || joins(b.text[start - 1])) continue;
+      if (term.exact && b.text.slice(start, end) !== term.title) continue;
+      masked ??= maskOf(b.text);
+      if (!masked.slice(start, end).some(Boolean)) hits.push({ start, end, term });
+    }
+    if (!hits.length) continue;
+    const taken: typeof hits = [];
+    for (const h of hits.sort((a, z) => (z.end - z.start) - (a.end - a.start) || a.start - z.start)) if (!taken.some(t => h.start < t.end && t.start < h.end)) taken.push(h);
+    const linked = new Set(extractReferences(b.text).filter(r => r.kind !== 'block').map(r => r.value).concat([...b.text.matchAll(/\]\(\[\[([^\]]+)\]\]\)/g)].map(m => m[1])));
     const seen = new Set<string>();
-    for (const w of lower.matchAll(word)) {
-      const keys = byFirst.get(w[0]); if (!keys) continue;
-      for (const key of keys) {
-        const start = w.index!, end = start + key.length;
-        if (!lower.startsWith(key, start) || joins(b.text[end]) || joins(b.text[start - 1])) continue;
-        const term = terms.get(key)!;
-        if (term.exact && b.text.slice(start, end) !== term.title) continue;
-        if (term.pageUid === b.pageUid || seen.has(term.pageUid)) continue;
-        if (!masked) masked = maskOf(b.text);
-        if (masked.slice(start, end).some(Boolean)) continue;
-        if (!linked) linked = new Set(extractReferences(b.text).filter(r => r.kind !== 'block').map(r => r.value).concat([...b.text.matchAll(/\]\(\[\[([^\]]+)\]\]\)/g)].map(m => m[1])));
-        if (linked.has(term.title)) continue;
-        seen.add(term.pageUid);
-        out.push({ blockUid: b.uid, before: b.text, start, end, text: b.text.slice(start, end), title: term.title, pageUid: term.pageUid });
-      }
+    for (const { start, end, term } of taken.sort((a, z) => a.start - z.start)) {
+      if (term.pageUid === b.pageUid || seen.has(term.pageUid) || linked.has(term.title)) continue;
+      seen.add(term.pageUid);
+      out.push({ blockUid: b.uid, before: b.text, start, end, text: b.text.slice(start, end), title: term.title, pageUid: term.pageUid });
     }
   }
   return out;
 }
 
+const NOT_PROSE = [
+  /```[\s\S]*?(?:```|$)/g, /`[^`]*`/g, // Roam ends a code block right after its last line, and inline code may span lines
+  /\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+/g, /\$\$[\s\S]*?\$\$/g, /[^\s:]+::/g,
+  /^\s*:(?:q|hiccup)(?![\w-])[\s\S]*/g, // the whole block is a query or markup
+];
+/** One flag per UTF-16 unit, like every offset here: true where a link must not be added. */
 function maskOf(text: string): boolean[] {
   const visible = maskNonReferences(text);
-  const m = Array.from(text, (_, i) => visible[i] !== text[i]);
+  const m = Array.from({ length: text.length }, (_, i) => visible[i] !== text[i]);
   const cover = (a: number, z: number) => { for (let i = a; i < z; i++) m[i] = true; };
   for (const r of extractReferences(text)) cover(r.start, r.end);
-  for (const x of text.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+|\{\{[^}]*\}\}|\$\$[\s\S]*?\$\$|[^\s:]+::/g)) cover(x.index!, x.index! + x[0].length);
+  for (const re of NOT_PROSE) for (const x of text.matchAll(re)) cover(x.index!, x.index! + x[0].length);
+  // Components nest: `{{[[query]]: {and: {search: Ana} [[x]]}}}`. One that never closes runs to the end.
+  for (let start = text.indexOf('{{'); start >= 0;) {
+    let depth = 0, end = start;
+    do { if (text[end] === '{') depth++; else if (text[end] === '}') depth--; end++; } while (depth && end < text.length);
+    cover(start, end); start = text.indexOf('{{', end);
+  }
   return m;
 }
 
@@ -244,8 +264,10 @@ export function linkMentionChanges(mentions: readonly Mention[]): Change[] {
   const byBlock = new Map<string, Mention[]>();
   for (const m of mentions) byBlock.set(m.blockUid, [...(byBlock.get(m.blockUid) ?? []), m]);
   return [...byBlock].map(([uid, list]) => {
-    let after = list[0].before;
-    for (const m of [...list].sort((a, b) => b.start - a.start)) after = after.slice(0, m.start) + (m.text === m.title ? `[[${m.title}]]` : `[${m.text}]([[${m.title}]])`) + after.slice(m.end);
+    let after = list[0].before, from = Infinity;
+    // From the end; of two that overlap only the longer is written.
+    const longest = list.filter(m => !list.some(o => o !== m && m.start < o.end && o.start < m.end && o.end - o.start > m.end - m.start));
+    for (const m of longest.sort((a, b) => b.start - a.start)) if (m.end <= from) { from = m.start; after = after.slice(0, m.start) + (m.text === m.title ? `[[${m.title}]]` : `[${m.text}]([[${m.title}]])`) + after.slice(m.end); }
     return { kind: 'update', uid, before: list[0].before, after } as Change;
   });
 }

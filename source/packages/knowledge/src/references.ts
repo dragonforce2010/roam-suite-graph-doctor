@@ -3,8 +3,11 @@ import type { GraphBlock, GraphPage } from '../../core/src/types.ts';
 /** `value` is trimmed; `exact` is the title as written, because `[[Meeting ]]` is another page than `[[Meeting]]`. */
 export interface Reference { kind: 'page' | 'tag' | 'block'; value: string; exact?: string; start: number; end: number }
 
-/** Nine plain letters such as `((important))` are prose in double parentheses; generated uids practically never look like that. */
-export const looksLikeWord = (value: string) => /^(?:[A-Za-z]?[a-z]{8}|[A-Z]{9})$/.test(value);
+/**
+ * `((important))`, `((follow-up))`, `((2024-2025))` and `((chapter10))` are prose in double parentheses:
+ * words and numbers, joined by - or _. About 3 in 1,000 generated uids look like that too.
+ */
+export const looksLikeWord = (value: string) => value.length === 9 && value.split(/[-_]/).every(part => /^(?:[A-Za-z][a-z]+|[A-Za-z][a-z]{3,}\d{1,2}|[A-Z]{2,}|\d+(?:st|nd|rd|th)?)$/.test(part));
 
 /** Preserve offsets while masking code, escaped punctuation and Markdown URL targets. */
 export function maskNonReferences(text: string): string {

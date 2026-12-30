@@ -6,12 +6,12 @@ import { blockCount, CONFIRM_THRESHOLD, plural } from '../../core/src/v2/model.t
 import type { Change } from '../../core/src/v2/model.ts';
 import { defaultOptions, excluded, scanGraph } from '../../graph-health/src/analyze.ts';
 import type { HealthFinding, HealthOptions } from '../../graph-health/src/analyze.ts';
-import { duplicateGroups, emptyUnreferenced, referencingBlocks, healthScore, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
-import type { DuplicateGroup, HistoryEntry, Mention, PageSize, TagUse } from './model.ts';
-import type { GraphPage } from '../../core/src/types.ts';
+import { duplicateGroups, emptyUnreferenced, referencingBlocks, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
+import type { DuplicateGroup, HistoryEntry, Mention, PageSize } from './model.ts';
+import { dropIgnored, ignoreKey } from './ignore.ts';
+import type { Result } from './ignore.ts';
 import { loadGraph } from './data.ts';
-import { liveBrokenRefs, liveMentions, liveMerge } from './live.ts';
-import type { GraphData } from './data.ts';
+import { leftContent, liveBrokenRefs, liveMentions, liveMerge } from './live.ts';
 
 const BPMenuItem = MenuItem as unknown as React.ComponentType<any>;
 const BPPopover = Popover as unknown as React.ComponentType<any>;
@@ -32,23 +32,11 @@ export const readOptions = (ctx: Ctx): DoctorOptions => {
   return { exclusions: [...PROTECTED_RULES, ...extra], ignoreJournals: o.ignoreJournals ?? true, includeOrphans: o.includeOrphans ?? true, listEmptyPages: o.listEmptyPages ?? false, spellingGuard: o.spellingGuard ?? true, dailyCheck: o.dailyCheck };
 };
 
-export interface Result {
-  data: GraphData; findings: HealthFinding[]; duplicates: DuplicateGroup[]; tags: TagUse[]; mentions: Mention[]; oversized: PageSize[]; emptyPages: GraphPage[];
-  score: number; certain: number; review: number; scannedPages: number; scannedBlocks: number; ms: number;
-}
-
 /** The last scan, shared with page chips and the spelling guard. */
 export let lastResult: Result | null = null;
 export const clearResult = () => { lastResult = null; };
 
 const ignoredKeys = (ctx: Ctx) => new Set(ctx.settings.get<string[]>('ignored', []));
-const ignoreKey = {
-  dup: (g: DuplicateGroup) => `dup:${g.key}`,
-  finding: (f: HealthFinding) => `${f.kind}:${f.sourceUid ?? f.uid}:${f.target ?? ''}`,
-  mention: (m: Mention) => `mention:${m.blockUid}:${m.pageUid}`,
-  page: (uid: string) => `page:${uid}`,
-};
-
 export async function diagnose(ctx: Ctx, signal: AbortSignal, progress: (p: number) => void): Promise<Result> {
   const started = performance.now();
   const stop = () => { if (signal.aborted || ctx.signal.aborted) throw new DOMException('Cancelled', 'AbortError'); };
@@ -58,21 +46,25 @@ export async function diagnose(ctx: Ctx, signal: AbortSignal, progress: (p: numb
   const isIgnoredTitle = ignoredTitles(ctx);
   const report = await scanGraph(data.pages, data.blocks, options, signal, p => progress(10 + p * 0.75));
   stop();
-  const ignored = ignoredKeys(ctx);
-  const findings = report.findings.filter(f => !ignored.has(ignoreKey.finding(f)) && !ignored.has(ignoreKey.page(f.uid)));
-  const duplicates = duplicateGroups(data.pages, data.refCount, isIgnoredTitle).filter(g => !ignored.has(ignoreKey.dup(g)));
+  const duplicates = duplicateGroups(data.pages, data.refCount, isIgnoredTitle);
   progress(88);
-  const mentions = unlinkedMentions(data.blocks.filter(b => !isIgnoredTitle(b.pageTitle ?? '')), mentionTerms(data.pages, data.blocks, data.refCount, isIgnoredTitle)).filter(m => !ignored.has(ignoreKey.mention(m)));
-  const oversized = oversizedPages(data.pages, data.blocks).filter(p => !ignored.has(ignoreKey.page(p.uid)));
-  const emptyPages = options.listEmptyPages ? emptyUnreferenced(data.pages, data.blocks, data.refCount, isIgnoredTitle).filter(p => !ignored.has(ignoreKey.page(p.uid))) : [];
-  const { score, certain } = healthScore({ ...report, findings }, duplicates);
-  const review = findings.filter(f => f.kind === 'empty-referenced-page' || f.kind === 'orphan-candidate').length + mentions.length + oversized.length + emptyPages.length;
-  const summary: Summary = { score, certain, review, at: Date.now() };
+  const terms = mentionTerms(data.pages, data.blocks, data.refCount, isIgnoredTitle);
+  const result = dropIgnored({
+    data, terms, findings: report.findings, duplicates, tags: tagInventory(data.blocks, data.pages, duplicates),
+    mentions: unlinkedMentions(data.blocks.filter(b => !isIgnoredTitle(b.pageTitle ?? '')), terms), oversized: oversizedPages(data.pages, data.blocks),
+    emptyPages: options.listEmptyPages ? emptyUnreferenced(data.pages, data.blocks, data.refCount, isIgnoredTitle) : [],
+    score: 0, certain: 0, review: 0, scannedPages: report.scannedPages, scannedBlocks: report.scannedBlocks, ms: Math.round(performance.now() - started),
+  }, ignoredKeys(ctx));
   stop();
+  return publish(ctx, result, stop);
+}
+
+/** Saves the score and tells the badge, the page chips and the spelling guard about a new result. */
+async function publish(ctx: Ctx, result: Result, stop: () => void): Promise<Result> {
+  const { score, certain, review } = result, summary: Summary = { score, certain, review, at: Date.now() };
   await ctx.settings.set('summary', summary);
   await ctx.settings.set('history', pushHistory(ctx.settings.get<HistoryEntry[]>('history', []), { at: summary.at, score, certain }));
   stop();
-  const result: Result = { data, findings, duplicates, tags: tagInventory(data.blocks, data.pages, duplicates), mentions, oversized, emptyPages, score, certain, review, scannedPages: report.scannedPages, scannedBlocks: report.scannedBlocks, ms: Math.round(performance.now() - started) };
   lastResult = result;
   document.dispatchEvent(new CustomEvent('rgd:summary', { detail: summary }));
   document.dispatchEvent(new CustomEvent('rgd:result'));
@@ -85,14 +77,22 @@ async function countFix(ctx: Ctx, n: number) {
 }
 const fixedThisWeek = (ctx: Ctx) => ctx.settings.get<{ at: number; n: number }[]>('fixes', []).filter(f => f.at > Date.now() - 7 * 86_400_000).reduce((s, f) => s + f.n, 0);
 
-export async function ignore(ctx: Ctx, ...keys: string[]) { await ctx.settings.set('ignored', [...new Set([...ignoredKeys(ctx), ...keys])]); }
+async function ignore(ctx: Ctx, ...keys: string[]) { await ctx.settings.set('ignored', [...new Set([...ignoredKeys(ctx), ...keys])]); }
 /** Pages the user (or the built-in rule) excludes; blocks on them are neither reported nor changed. */
 export const ignoredTitles = (ctx: Ctx) => { const { exclusions } = readOptions(ctx); return (title: string) => excluded(title, exclusions); };
 /** Preview, apply, count what was really fixed, then rescan (also when the problem turned out to be gone). */
-async function reviewFix(ctx: Ctx, label: string, changes: Change[], fixes: number, rescan: () => void) {
-  const rec = await ctx.writes.review(label, changes);
+async function reviewFix(ctx: Ctx, label: string, changes: Change[], fixes: number, rescan: () => void, warning?: string) {
+  const rec = await ctx.writes.review(label, changes, warning);
   if (rec?.changes.length) await countFix(ctx, Math.min(fixes, rec.changes.length));
   if (rec || !changes.length) rescan();
+}
+
+/** Said before a merge: a variant with content of its own is not deleted, but loses its references. */
+export function contentWarning(ctx: Ctx, group: DuplicateGroup): string | undefined {
+  const titles = leftContent(ctx.api, group);
+  if (!titles.length) return undefined;
+  return ctx.t(`${titles.map(x => `“${x}”`).join('、')}页面上有自己的内容。引用会改为指向“${group.canonical.title}”，内容仍留在原页面，之后可能没有链接指向它。`,
+    `${titles.map(x => `“${x}”`).join(', ')} ${titles.length === 1 ? 'has content of its own. It stays on that page' : 'have content of their own. It stays on those pages'}, possibly without backlinks, because the references move to “${group.canonical.title}”.`);
 }
 
 const open = (ctx: Ctx, uid: string, sidebar = false) => ctx.navigate(uid, sidebar);
@@ -170,7 +170,8 @@ function Row({ children, actions }: { children: React.ReactNode; actions?: React
 
 const RowButton = ({ icon, label, onClick, intent }: { icon: string; label: string; onClick(): void; intent?: 'primary' }) => <Button small minimal={intent !== 'primary'} intent={intent} icon={icon as any} onClick={onClick}>{label}</Button>;
 
-function Duplicates({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(): void }) {
+type Hide = (...keys: string[]) => void;
+function Duplicates({ ctx, result, rescan, hide }: { ctx: Ctx; result: Result; rescan(): void; hide: Hide }) {
   const [choice, setChoice] = useState<Record<string, string>>({});
   return <>{result.duplicates.map(group => {
     const all = [group.canonical, ...group.variants];
@@ -178,9 +179,9 @@ function Duplicates({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(
     const merged = { ...group, canonical: target, variants: all.filter(p => p !== target) };
     return (
       <Row key={group.key} actions={<>
-        <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, ignoreKey.dup(group)); rescan(); }} />
+        <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={() => hide(ignoreKey.dup(group))} />
         <RowButton intent="primary" icon="git-merge" label={ctx.t(`统一为“${target.title}”`, `Use “${target.title}”`)} onClick={async () => {
-          await reviewFix(ctx, ctx.t(`统一为“${target.title}”`, `Use “${target.title}” everywhere`), liveMerge(ctx.api, merged, ignoredTitles(ctx)), merged.variants.length, rescan);
+          await reviewFix(ctx, ctx.t(`统一为“${target.title}”`, `Use “${target.title}” everywhere`), liveMerge(ctx.api, merged, ignoredTitles(ctx)), merged.variants.length, rescan, contentWarning(ctx, merged));
         }} />
       </>}>
         <span className="rgd-pick-label">{ctx.t('保留', 'Keep')}</span>
@@ -194,14 +195,14 @@ function Duplicates({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(
   })}</>;
 }
 
-function Findings({ ctx, items, kind, rescan, fix }: { ctx: Ctx; items: HealthFinding[]; kind: 'block' | 'page'; rescan(): void; fix?(f: HealthFinding): Promise<void> }) {
+function Findings({ ctx, items, kind, hide, fix }: { ctx: Ctx; items: HealthFinding[]; kind: 'block' | 'page'; hide: Hide; fix?(f: HealthFinding): Promise<void> }) {
   const [filter, setFilter] = useState('');
   const shown = items.filter(f => !filter || `${f.title} ${f.sourcePage ?? ''} ${f.target ?? ''}`.toLowerCase().includes(filter.toLowerCase())).slice(0, 300);
   return <>
     {items.length > 8 && <InputGroup leftIcon="search" small placeholder={ctx.t('筛选', 'Filter')} value={filter} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFilter(e.target.value)} className="rgd-filter" />}
     {shown.map((f, i) => (
       <Row key={`${f.uid}-${f.target ?? ''}-${i}`} actions={<>
-        <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, kind === 'page' ? ignoreKey.page(f.uid) : ignoreKey.finding(f)); rescan(); }} />
+        <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={() => hide(kind === 'page' ? ignoreKey.page(f.uid) : ignoreKey.finding(f))} />
         {fix && <RowButton intent="primary" icon="eraser" label={ctx.t('移除', 'Remove')} onClick={() => void fix(f)} />}
       </>}>
         {kind === 'block'
@@ -212,12 +213,12 @@ function Findings({ ctx, items, kind, rescan, fix }: { ctx: Ctx; items: HealthFi
   </>;
 }
 
-function Mentions({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(): void }) {
+function Mentions({ ctx, result, rescan, hide }: { ctx: Ctx; result: Result; rescan(): void; hide: Hide }) {
   const byPage = useMemo(() => { const m = new Map<string, Mention[]>(); for (const x of result.mentions) m.set(x.title, [...(m.get(x.title) ?? []), x]); return [...m].sort((a, b) => b[1].length - a[1].length); }, [result]);
   return <>{byPage.slice(0, 100).map(([title, list]) => (
     <Row key={title} actions={<>
-      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, ...list.map(ignoreKey.mention)); rescan(); }} />
-      <RowButton intent="primary" icon="link" label={ctx.t('预览并链接', 'Review & link')} onClick={() => void reviewFix(ctx, ctx.t(`把提及链接到 [[${title}]]`, `Link mentions to [[${title}]]`), liveMentions(ctx.api, list), list.length, rescan)} />
+      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={() => hide(...list.map(ignoreKey.mention))} />
+      <RowButton intent="primary" icon="link" label={ctx.t('预览并链接', 'Review & link')} onClick={() => void reviewFix(ctx, ctx.t(`把提及链接到 [[${title}]]`, `Link mentions to [[${title}]]`), liveMentions(ctx.api, list, result.terms), list.length, rescan)} />
     </>}>
       <Link ctx={ctx} uid={list[0].pageUid}>{title}</Link>
       <span className="rgd-meta">{ctx.t(`${list.length} 处未链接`, plural(list.length, 'unlinked mention', 'unlinked mentions'))}</span>
@@ -226,10 +227,10 @@ function Mentions({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan():
   ))}</>;
 }
 
-function Pages({ ctx, items, rescan, meta, remove }: { ctx: Ctx; items: { uid: string; title: string }[]; rescan(): void; meta(p: any): string; remove?(p: { uid: string; title: string }): Promise<void> }) {
+function Pages({ ctx, items, hide, meta, remove }: { ctx: Ctx; items: { uid: string; title: string }[]; hide: Hide; meta(p: any): string; remove?(p: { uid: string; title: string }): Promise<void> }) {
   return <>{items.slice(0, 300).map(p => (
     <Row key={p.uid} actions={<>
-      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={async () => { await ignore(ctx, ignoreKey.page(p.uid)); rescan(); }} />
+      <RowButton icon="eye-off" label={ctx.t('忽略', 'Ignore')} onClick={() => hide(ignoreKey.page(p.uid))} />
       {remove && <RowButton intent="primary" icon="trash" label={ctx.t('删除', 'Delete')} onClick={() => void remove(p)} />}
     </>}><Link ctx={ctx} uid={p.uid}>{p.title}</Link><span className="rgd-meta">{meta(p)}</span></Row>
   ))}</>;
@@ -249,7 +250,7 @@ function Tags({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(): voi
         <span className="rgd-tag-fix">{t.variantOf && <Button small minimal intent="warning" icon="git-merge" onClick={async () => {
           const group = result.duplicates.find(g => g.canonical.title === t.variantOf); if (!group) return;
           const one = { ...group, variants: group.variants.filter(v => v.title === t.title) };
-          await reviewFix(ctx, ctx.t(`把 #${t.title} 改为 #${t.variantOf}`, `Replace #${t.title} with #${t.variantOf}`), liveMerge(ctx.api, one, ignoredTitles(ctx)), 1, rescan);
+          await reviewFix(ctx, ctx.t(`把 #${t.title} 改为 #${t.variantOf}`, `Replace #${t.title} with #${t.variantOf}`), liveMerge(ctx.api, one, ignoredTitles(ctx)), 1, rescan, contentWarning(ctx, one));
         }}>{ctx.t(`改为 #${t.variantOf}`, `Use #${t.variantOf}`)}</Button>}</span>
       </div>
     ))}</div>
@@ -273,17 +274,17 @@ function ChangeLog({ ctx, rescan }: { ctx: Ctx; rescan(): void }) {
 
 // ---- Review queue: one fix at a time, previewed inline, keyboard driven ----
 /** `build` reads the graph when the item is shown: an earlier fix may have changed the same block. */
-interface QueueItem { key: string; ignores: string[]; kind: string; where: string; whereUid?: string; label: string; build(): Change[]; fixes: number }
+interface QueueItem { key: string; ignores: string[]; kind: string; where: string; whereUid?: string; label: string; build(): Change[]; warning?(): string | undefined; fixes: number }
 
 export function queueItems(ctx: Ctx, r: Result): QueueItem[] {
   const items: QueueItem[] = [], skip = ignoredTitles(ctx);
-  for (const g of r.duplicates) if (mergeChanges(g, r.data.blocks, skip).length) items.push({ key: ignoreKey.dup(g), ignores: [ignoreKey.dup(g)], kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), build: () => liveMerge(ctx.api, g, skip), fixes: g.variants.length });
+  for (const g of r.duplicates) if (mergeChanges(g, r.data.blocks, skip).length) items.push({ key: ignoreKey.dup(g), ignores: [ignoreKey.dup(g)], kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), build: () => liveMerge(ctx.api, g, skip), warning: () => contentWarning(ctx, g), fixes: g.variants.length });
   const brokenByBlock = new Map<string, HealthFinding[]>();
   for (const f of r.findings.filter(f => f.kind === 'invalid-block-reference')) brokenByBlock.set(f.sourceUid ?? f.uid, [...(brokenByBlock.get(f.sourceUid ?? f.uid) ?? []), f]);
   for (const [uid, list] of brokenByBlock) items.push({ key: ignoreKey.finding(list[0]), ignores: list.map(ignoreKey.finding), kind: ctx.t('失效块引用', 'Broken block reference'), where: list[0].sourcePage ?? '', whereUid: uid, label: ctx.t('移除失效块引用', 'Remove broken block references'), build: () => liveBrokenRefs(ctx.api, list.map(f => ({ uid, target: f.target! }))), fixes: list.length });
   const mentionsByBlock = new Map<string, Mention[]>();
   for (const m of r.mentions) mentionsByBlock.set(`${m.blockUid}`, [...(mentionsByBlock.get(m.blockUid) ?? []), m]);
-  for (const [, list] of mentionsByBlock) items.push({ key: ignoreKey.mention(list[0]), ignores: list.map(ignoreKey.mention), kind: ctx.t('未链接提及', 'Unlinked mention'), where: list.map(m => m.title).join(' · '), whereUid: list[0].blockUid, label: ctx.t('加上链接', 'Add links'), build: () => liveMentions(ctx.api, list), fixes: list.length });
+  for (const [, list] of mentionsByBlock) items.push({ key: ignoreKey.mention(list[0]), ignores: list.map(ignoreKey.mention), kind: ctx.t('未链接提及', 'Unlinked mention'), where: list.map(m => m.title).join(' · '), whereUid: list[0].blockUid, label: ctx.t('加上链接', 'Add links'), build: () => liveMentions(ctx.api, list, r.terms), fixes: list.length });
   for (const p of r.emptyPages) items.push({ key: ignoreKey.page(p.uid), ignores: [ignoreKey.page(p.uid)], kind: ctx.t('空且无引用的页面', 'Empty, unreferenced page'), where: p.title, label: ctx.t(`删除空页面“${p.title}”`, `Delete empty page “${p.title}”`), build: () => (ctx.api.pull('[:block/uid]', [':block/uid', p.uid]) ? [{ kind: 'delete-page', uid: p.uid, title: p.title }] : []), fixes: 1 });
   return items;
 }
@@ -303,6 +304,7 @@ function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): vo
   const item = items[i];
   const outcome = item && done[item.key];
   const changes = useMemo(() => (item ? outcome?.changes ?? item.build() : []), [item, outcome, version]);
+  const warning = useMemo(() => (item && !outcome && changes.length ? item.warning?.() : undefined), [item, outcome, changes]);
   // More than the card shows, or a lot of blocks: the full preview opens before anything is written.
   const needsReview = changes.length > QUEUE_SHOWN || blockCount(changes) > CONFIRM_THRESHOLD;
   const next = () => setI(x => Math.min(items.length, x + 1));
@@ -320,7 +322,7 @@ function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): vo
     working.current = true; setBusy(true);
     try {
       if (key === 'i') { await ignore(ctx, ...item.ignores); finish('ignored'); return; }
-      const rec = needsReview ? await ctx.writes.review(item.label, changes) : await ctx.writes.apply(item.label, changes);
+      const rec = needsReview ? await ctx.writes.review(item.label, changes, warning) : await ctx.writes.apply(item.label, changes);
       if (!rec) return;
       if (rec.changes.length) await countFix(ctx, Math.min(item.fixes, rec.changes.length));
       if (!rec.skipped.length) { finish('fixed', rec.changes); return; }
@@ -347,6 +349,7 @@ function Queue({ ctx, result, onExit }: { ctx: Ctx; result: Result; onExit(): vo
         <div className="rgd-queue-card" key={item.key}>
           <div className="rgd-queue-kind">{item.kind}{outcome && <Tag minimal round intent={outcome.state === 'fixed' ? 'success' : 'none'}>{outcome.state === 'fixed' ? ctx.t('已修复', 'Fixed') : outcome.state === 'ignored' ? ctx.t('已忽略', 'Ignored') : ctx.t('已跳过', 'Skipped')}</Tag>}</div>
           <h3 className="rgd-queue-where">{item.where}</h3>
+          {warning && <p className="rs2-warning"><Icon icon="warning-sign" iconSize={12} />{warning}</p>}
           <div className="rgd-queue-diff">
             {changes.slice(0, QUEUE_SHOWN).map((c, n) => <ChangeLine key={n} change={c} t={ctx.t} />)}
             {!changes.length && <p className="rgd-meta">{ctx.t('这里已经没有需要修改的内容了，可能刚被别的修复处理过。', 'Nothing left to change here; another fix or edit already took care of it.')}</p>}
@@ -376,7 +379,7 @@ export const sampleBlocks = [
   'Notes from the [[Sample Interview]] with Ana: onboarding felt long.',
   'Follow-up questions for the [[sample interviews]] round.',
   'Ana wants a shorter tour; plan the next sample interview with Leo.',
-  'The summary lived in ((rgdsampl1)) — that block was deleted.',
+  'The summary lived in ((rGdsAmpl1)) — that block was deleted.',
 ];
 
 export function DoctorView({ ctx, args }: { ctx: Ctx; args: unknown[] }) {
@@ -403,22 +406,28 @@ export function DoctorView({ ctx, args }: { ctx: Ctx; args: unknown[] }) {
   const by = (k: HealthFinding['kind']) => scoped?.findings.filter(f => f.kind === k) ?? [];
   const broken = by('invalid-block-reference'), missing = by('missing-page-reference');
   const rescan = () => void scan();
+  const hide: Hide = async (...keys) => {
+    try {
+      await ignore(ctx, ...keys);
+      if (result) setResult(await publish(ctx, dropIgnored(lastResult ?? result, ignoredKeys(ctx)), () => ctx.signal.throwIfAborted()));
+    } catch (e) { if ((e as Error).name !== 'AbortError') setError(e instanceof Error ? e.message : String(e)); }
+  };
   const removeBroken = async (list: HealthFinding[]) => {
     await reviewFix(ctx, t('移除失效块引用', 'Remove broken block references'), liveBrokenRefs(ctx.api, list.map(f => ({ uid: f.sourceUid ?? f.uid, target: f.target! }))), list.length, rescan);
   };
   const fixable = useMemo(() => (scoped ? queueItems(ctx, scoped).length : 0), [scoped]);
 
   const certainSections = scoped ? [
-    { key: 'dup', n: scoped.duplicates.length, clean: t('没有重复写法', 'no duplicate spellings'), el: <Section key="dup" icon="git-merge" tone="warning" title={t('重复写法', 'Duplicate spellings')} count={scoped.duplicates.length} hint={t('只差大小写、空格或单复数的页面会把引用分散开。点选要保留的写法。', 'Pages that differ only by case, spacing or plural split your references. Pick the spelling to keep.')}><Duplicates ctx={ctx} result={scoped} rescan={rescan} /></Section> },
-    { key: 'broken', n: broken.length, clean: t('没有失效块引用', 'no broken block references'), el: <Section key="broken" icon="disable" tone="danger" title={t('失效块引用', 'Broken block references')} count={broken.length} hint={t('被引用的块已删除，引用处显示为空。', 'The referenced block was deleted, so the reference shows nothing.')} actions={<Button small className="rgd-ghost" icon="eraser" onClick={() => void removeBroken(broken)}>{t('全部移除…', 'Remove all…')}</Button>}><Findings ctx={ctx} items={broken} kind="block" rescan={rescan} fix={f => removeBroken([f])} /></Section> },
-    { key: 'missing', n: missing.length, clean: t('没有未找到的页面', 'no unresolved pages'), el: <Section key="missing" icon="search-template" tone="danger" title={t('未找到的页面', 'Unresolved pages')} count={missing.length} hint={t('引用的标题没有对应页面，常见于导入数据。', 'A referenced title has no page, common after imports.')}><Findings ctx={ctx} items={missing} kind="block" rescan={rescan} /></Section> },
+    { key: 'dup', n: scoped.duplicates.length, clean: t('没有重复写法', 'no duplicate spellings'), el: <Section key="dup" icon="git-merge" tone="warning" title={t('重复写法', 'Duplicate spellings')} count={scoped.duplicates.length} hint={t('只差大小写、空格或单复数的页面会把引用分散开。点选要保留的写法。', 'Pages that differ only by case, spacing or plural split your references. Pick the spelling to keep.')}><Duplicates ctx={ctx} result={scoped} rescan={rescan} hide={hide} /></Section> },
+    { key: 'broken', n: broken.length, clean: t('没有失效块引用', 'no broken block references'), el: <Section key="broken" icon="disable" tone="danger" title={t('失效块引用', 'Broken block references')} count={broken.length} hint={t('被引用的块已删除，引用处显示为空。', 'The referenced block was deleted, so the reference shows nothing.')} actions={<Button small className="rgd-ghost" icon="eraser" onClick={() => void removeBroken(broken)}>{t('全部移除…', 'Remove all…')}</Button>}><Findings ctx={ctx} items={broken} kind="block" hide={hide} fix={f => removeBroken([f])} /></Section> },
+    { key: 'missing', n: missing.length, clean: t('没有未找到的页面', 'no unresolved pages'), el: <Section key="missing" icon="search-template" tone="danger" title={t('未找到的页面', 'Unresolved pages')} count={missing.length} hint={t('引用的标题没有对应页面，常见于导入数据。', 'A referenced title has no page, common after imports.')}><Findings ctx={ctx} items={missing} kind="block" hide={hide} /></Section> },
   ] : [];
   const reviewSections = scoped ? [
-    { key: 'mentions', n: new Set(scoped.mentions.map(m => m.title)).size, clean: t('没有未链接提及', 'no unlinked mentions'), el: <Section key="mentions" icon="link" tone="neutral" title={t('未链接提及', 'Unlinked mentions')} count={new Set(scoped.mentions.map(m => m.title)).size} hint={t('页面标题或你用过的别名以纯文本出现，可一键加链接。', 'A page title or an alias you already use appears as plain text. Link them in one step.')}><Mentions ctx={ctx} result={scoped} rescan={rescan} /></Section> },
-    { key: 'empty', n: by('empty-referenced-page').length, clean: t('没有被链接的空页面', 'no linked empty pages'), el: <Section key="empty" icon="document" tone="neutral" title={t('被链接的空页面', 'Linked pages with no content')} count={by('empty-referenced-page').length} hint={t('可能是有意的索引页，不扣分。', 'May be an intentional index page. Not scored.')}><Findings ctx={ctx} items={by('empty-referenced-page')} kind="page" rescan={rescan} /></Section> },
-    { key: 'orphan', n: by('orphan-candidate').length, clean: t('没有孤立页面', 'no isolated pages'), el: <Section key="orphan" icon="ungroup-objects" tone="neutral" title={t('孤立页面', 'Isolated pages')} count={by('orphan-candidate').length} hint={t('没有任何进出链接，不扣分。', 'No links in or out. Not scored.')}><Findings ctx={ctx} items={by('orphan-candidate')} kind="page" rescan={rescan} /></Section> },
-    { key: 'big', n: scoped.oversized.length, clean: t('没有超大页面', 'no oversized pages'), el: <Section key="big" icon="maximize" tone="neutral" title={t('超大页面', 'Oversized pages')} count={scoped.oversized.length} hint={t('超过 400 个块或 4 万字的页面打开慢，可以拆分。', 'Pages over 400 blocks or 40k characters load slowly; consider splitting them.')}><Pages ctx={ctx} items={scoped.oversized} rescan={rescan} meta={(p: PageSize) => t(`${p.blocks} 个块 · ${Math.round(p.chars / 1000)}k 字`, `${p.blocks} blocks · ${Math.round(p.chars / 1000)}k characters`)} /></Section> },
-    ...(readOptions(ctx).listEmptyPages ? [{ key: 'unref', n: scoped.emptyPages.length, clean: t('没有空且无引用的页面', 'no empty, unreferenced pages'), el: <Section key="unref" icon="trash" tone="neutral" title={t('空且无引用的页面', 'Empty, unreferenced pages')} count={scoped.emptyPages.length} hint={t('没有内容也没有人引用，多为改名或打错留下的。', 'No content and no references, usually left behind by renames or typos.')}><Pages ctx={ctx} items={scoped.emptyPages} rescan={rescan} meta={() => ''} remove={p => reviewFix(ctx, t('删除空页面', 'Delete empty page'), [{ kind: 'delete-page', uid: p.uid, title: p.title }], 1, rescan)} /></Section> }] : []),
+    { key: 'mentions', n: new Set(scoped.mentions.map(m => m.title)).size, clean: t('没有未链接提及', 'no unlinked mentions'), el: <Section key="mentions" icon="link" tone="neutral" title={t('未链接提及', 'Unlinked mentions')} count={new Set(scoped.mentions.map(m => m.title)).size} hint={t('页面标题或你用过的别名以纯文本出现，可一键加链接。', 'A page title or an alias you already use appears as plain text. Link them in one step.')}><Mentions ctx={ctx} result={scoped} rescan={rescan} hide={hide} /></Section> },
+    { key: 'empty', n: by('empty-referenced-page').length, clean: t('没有被链接的空页面', 'no linked empty pages'), el: <Section key="empty" icon="document" tone="neutral" title={t('被链接的空页面', 'Linked pages with no content')} count={by('empty-referenced-page').length} hint={t('可能是有意的索引页，不扣分。', 'May be an intentional index page. Not scored.')}><Findings ctx={ctx} items={by('empty-referenced-page')} kind="page" hide={hide} /></Section> },
+    { key: 'orphan', n: by('orphan-candidate').length, clean: t('没有孤立页面', 'no isolated pages'), el: <Section key="orphan" icon="ungroup-objects" tone="neutral" title={t('孤立页面', 'Isolated pages')} count={by('orphan-candidate').length} hint={t('没有任何进出链接，不扣分。', 'No links in or out. Not scored.')}><Findings ctx={ctx} items={by('orphan-candidate')} kind="page" hide={hide} /></Section> },
+    { key: 'big', n: scoped.oversized.length, clean: t('没有超大页面', 'no oversized pages'), el: <Section key="big" icon="maximize" tone="neutral" title={t('超大页面', 'Oversized pages')} count={scoped.oversized.length} hint={t('超过 400 个块或 4 万字的页面打开慢，可以拆分。', 'Pages over 400 blocks or 40k characters load slowly; consider splitting them.')}><Pages ctx={ctx} items={scoped.oversized} hide={hide} meta={(p: PageSize) => t(`${p.blocks} 个块 · ${Math.round(p.chars / 1000)}k 字`, `${p.blocks} blocks · ${Math.round(p.chars / 1000)}k characters`)} /></Section> },
+    ...(readOptions(ctx).listEmptyPages ? [{ key: 'unref', n: scoped.emptyPages.length, clean: t('没有空且无引用的页面', 'no empty, unreferenced pages'), el: <Section key="unref" icon="trash" tone="neutral" title={t('空且无引用的页面', 'Empty, unreferenced pages')} count={scoped.emptyPages.length} hint={t('没有内容也没有人引用，多为改名或打错留下的。', 'No content and no references, usually left behind by renames or typos.')}><Pages ctx={ctx} items={scoped.emptyPages} hide={hide} meta={() => ''} remove={p => reviewFix(ctx, t('删除空页面', 'Delete empty page'), [{ kind: 'delete-page', uid: p.uid, title: p.title }], 1, rescan)} /></Section> }] : []),
   ] : [];
   const group = (title: string, caption: string, list: typeof certainSections) => {
     const active = list.filter(s => s.n > 0), clean = list.filter(s => s.n === 0);
@@ -505,8 +514,8 @@ export function PageChips({ ctx, pageUid, title }: { ctx: Ctx; pageUid: string; 
   const mentionsIn = r.mentions.filter(m => hereIds.has(m.blockUid));
   if (!own && !used.length && !broken.length && !mentionsOf.length && !mentionsIn.length) return null;
   const refresh = () => void diagnose(ctx, ctx.signal, () => {}).catch(() => { /* cancelled */ });
-  const merge = (g: DuplicateGroup) => reviewFix(ctx, t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), liveMerge(ctx.api, g, ignoredTitles(ctx)), g.variants.length, refresh);
-  const link = (list: Mention[], label: string) => reviewFix(ctx, label, liveMentions(ctx.api, list), list.length, refresh);
+  const merge = (g: DuplicateGroup) => reviewFix(ctx, t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), liveMerge(ctx.api, g, ignoredTitles(ctx)), g.variants.length, refresh, contentWarning(ctx, g));
+  const link = (list: Mention[], label: string) => reviewFix(ctx, label, liveMentions(ctx.api, list, r.terms), list.length, refresh);
   return <>
     {own && <Chip intent="warning" icon="git-merge" title={t('点击预览合并', 'Click to preview the merge')} onClick={() => void merge(own)}>{t(`另有写法 ${[own.canonical, ...own.variants].filter(p => p.uid !== pageUid).map(p => p.title).join('、')} · 统一为“${own.canonical.title}”`, `Also spelled ${[own.canonical, ...own.variants].filter(p => p.uid !== pageUid).map(p => p.title).join(', ')} · use “${own.canonical.title}”`)}</Chip>}
     {used.map(g => <Chip key={g.key} intent="warning" icon="git-merge" title={t('点击预览合并', 'Click to preview the merge')} onClick={() => void merge(g)}>{t(`本页用了 ${g.variants.map(v => v.title).join('、')} · 统一为“${g.canonical.title}”`, `Uses ${g.variants.map(v => v.title).join(', ')} · use “${g.canonical.title}”`)}</Chip>)}

@@ -1,5 +1,5 @@
 // A small in-memory graph behind the parts of roamAlphaAPI that the write layer uses.
-interface Node { uid: string; title?: string; string?: string; parent?: string; children: string[]; open?: boolean; heading?: number }
+interface Node { uid: string; title?: string; string?: string; parent?: string; children: string[]; open?: boolean; heading?: number; time?: number }
 
 export function fakeGraph(pages: Record<string, string[]>) {
   const nodes = new Map<string, Node>();
@@ -9,6 +9,8 @@ export function fakeGraph(pages: Record<string, string[]>) {
   const refs = (n: Node, title: string) => n.string !== undefined && (n.string.includes(`[[${title}]]`) || new RegExp(`#${title.replace(/[^\w ]/g, '\\$&')}(?![\\w-])`).test(n.string) || n.string.startsWith(`${title}::`));
   const entity = (n: Node, deep = true): any => ({
     ':block/uid': n.uid, ...(n.title !== undefined ? { ':node/title': n.title } : { ':block/string': n.string }), ':block/open': n.open ?? true, ...(n.heading ? { ':block/heading': n.heading } : {}),
+    ...(n.time ? { ':create/time': n.time } : {}),
+    ...(deep && n.string !== undefined ? { ':block/refs': [...nodes.values()].filter(p => p.title !== undefined && refs(n, p.title)).map(p => entity(p, false)) } : {}),
     ':block/order': n.parent ? nodes.get(n.parent)!.children.indexOf(n.uid) : 0,
     ':block/children': n.children.map(c => entity(nodes.get(c)!, deep)),
     ...(deep ? { ':block/page': { ':block/uid': pageOf(n).uid, ':node/title': pageOf(n).title }, ':block/_children': n.parent ? [{ ':block/uid': n.parent }] : [], ':block/_refs': n.title === undefined ? [] : [...nodes.values()].filter(x => refs(x, n.title!)).map(x => entity(x, false)).map(x => ({ ...x, ':block/page': { ':block/uid': pageOf(nodes.get(x[':block/uid'])!).uid, ':node/title': pageOf(nodes.get(x[':block/uid'])!).title } })) } : {}),
