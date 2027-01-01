@@ -1,14 +1,20 @@
 # Roam Suite: Graph Doctor
 
-**Keep your [Roam Research](https://roamresearch.com) graph healthy where you write: problems show up under the page title, fixes are previewed as a diff, and every change can be undone.**
+**Duplicate pages, broken links, typos in page names: every graph collects them. Graph Doctor points them out right under the page title, shows each fix before it happens, and can undo it.**
 
-![Graph Doctor](docs/media/hero.webp)
+![Roam Suite: Graph Doctor](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/market.gif)
+
+- 🩺 **It finds the mess for you.** Small chips under the title say what is wrong on this page.
+- 👀 **You see every change first.** Nothing is written until you click Apply.
+- ⚡ **One key per problem.** Press A to fix, S to skip, and the weekly clean-up is done.
+
+![Graph Doctor](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/hero.webp)
 
 **▶ Watch the walkthrough** (Graph Doctor starts at 0:07): [https://youtu.be/adLNlHr05ag?t=7](https://youtu.be/adLNlHr05ag?t=7)
 
-[![Roam Suite 1.1 walkthrough](docs/media/video-thumbnail.webp)](https://youtu.be/adLNlHr05ag?t=7)
+[![Roam Suite 1.1 walkthrough](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/video-thumbnail.webp)](https://youtu.be/adLNlHr05ag?t=7)
 
-[简体中文说明](README.zh-CN.md)
+[简体中文说明](https://github.com/dragonforce2010/roam-suite-graph-doctor/blob/main/README.zh-CN.md)
 
 ## Why it is different
 
@@ -37,19 +43,19 @@
 
 ### Fix it where you see it
 
-![Page chips](docs/media/chips.gif)
+![Page chips](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/chips.gif)
 
 Graph Doctor scans quietly once the graph opens. Pages with problems then show chips under their title. Click one, review the preview, **Apply**.
 
 ### Review queue
 
-![Review queue](docs/media/queue.gif)
+![Review queue](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/queue.gif)
 
 Click **Review N one by one**. Each card shows its change as a diff. Keys: **A** apply · **S** skip · **I** ignore · **O** open in the sidebar · **J / K** next / previous · **Esc** back. The command palette entry *Graph Doctor: Keyboard shortcuts* lists them.
 
 ### Spelling guard
 
-![Spelling guard](docs/media/guard.gif)
+![Spelling guard](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/guard.gif)
 
 When you link or open a new page that differs from an existing one only by case, spacing or a plural ending, a toast offers **Use the established page**. It previews the change, then re-points the reference and removes the new empty page; the change log can undo it.
 

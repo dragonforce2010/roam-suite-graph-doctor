@@ -1,14 +1,20 @@
 # Roam Suite：图谱医生
 
-**在你写字的地方维护 [Roam Research](https://roamresearch.com) 图谱：问题直接显示在页面标题下，修复前先看差异，每次修改都能撤销。**
+**重复页面、断掉的链接、写错的页面名，每个图谱都会慢慢攒下一堆。图谱医生在页面标题下直接指出来，改之前先给你看差异，改完还能撤销。**
 
-![图谱医生](docs/media/hero.webp)
+![Roam Suite：图谱医生](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/market.gif)
+
+- 🩺 **替你找问题。** 标题下的小标签直接告诉你这一页哪里不对。
+- 👀 **每处改动都先给你看。** 点「应用」之前什么都不写。
+- ⚡ **一个键处理一个问题。** A 修复，S 跳过，每周清理很快就完。
+
+![图谱医生](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/hero.webp)
 
 **▶ 观看演示视频**（图谱医生从 0:07 开始）：[https://youtu.be/adLNlHr05ag?t=7](https://youtu.be/adLNlHr05ag?t=7)
 
-[![Roam Suite 1.1 演示](docs/media/video-thumbnail.webp)](https://youtu.be/adLNlHr05ag?t=7)
+[![Roam Suite 1.1 演示](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/video-thumbnail.webp)](https://youtu.be/adLNlHr05ag?t=7)
 
-[English](README.md)
+[English](https://github.com/dragonforce2010/roam-suite-graph-doctor/blob/main/README.md)
 
 ## 和同类插件比
 
@@ -37,19 +43,19 @@
 
 ### 在看到问题的地方修复
 
-![页面提示](docs/media/chips.gif)
+![页面提示](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/chips.gif)
 
 图谱打开后，图谱医生会在空闲时安静地扫描一次。有问题的页面标题下会出现提示。点一下，看预览，**应用**。
 
 ### 逐条处理
 
-![逐条处理](docs/media/queue.gif)
+![逐条处理](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/queue.gif)
 
 点击 **逐条处理 N**。每张卡片都显示修改前后的对比。按键：**A** 应用 · **S** 跳过 · **I** 忽略 · **O** 在侧栏查看 · **J / K** 下一条 / 上一条 · **Esc** 返回。命令面板里的“图谱医生：快捷键一览”可查看全部按键。
 
 ### 拼写守卫
 
-![拼写守卫](docs/media/guard.gif)
+![拼写守卫](https://raw.githubusercontent.com/dragonforce2010/roam-suite-graph-doctor/main/docs/media/guard.gif)
 
 你链接或打开的新页面与已有页面只差大小写、空格或单复数时，会弹出提示 **改用已有页面**。先预览，确认后把引用指回已有页面，并删除新建的空页；可在修改记录里撤销。
 
