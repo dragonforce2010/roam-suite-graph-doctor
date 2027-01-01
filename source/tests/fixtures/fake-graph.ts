@@ -6,7 +6,7 @@ export function fakeGraph(pages: Record<string, string[]>) {
   let seq = 0;
   const uid = () => `u${String(++seq).padStart(8, '0')}`;
   const pageOf = (n: Node): Node => (n.parent ? pageOf(nodes.get(n.parent)!) : n);
-  const refs = (n: Node, title: string) => n.string !== undefined && (n.string.includes(`[[${title}]]`) || new RegExp(`#${title.replace(/[^\w ]/g, '\\$&')}(?![\\w-])`).test(n.string) || n.string.startsWith(`${title}::`));
+  const refs = (n: Node, title: string) => n.string !== undefined && (n.string.includes(`[[${title}]]`) || new RegExp(`#${title.replace(/[^\w ]/g, '\\$&')}(?![\\w./:'-])`).test(n.string) || n.string.startsWith(`${title}::`));
   const entity = (n: Node, deep = true): any => ({
     ':block/uid': n.uid, ...(n.title !== undefined ? { ':node/title': n.title } : { ':block/string': n.string }), ':block/open': n.open ?? true, ...(n.heading ? { ':block/heading': n.heading } : {}),
     ...(n.time ? { ':create/time': n.time } : {}),

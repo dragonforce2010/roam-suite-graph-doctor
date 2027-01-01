@@ -6,7 +6,7 @@ import { blockCount, CONFIRM_THRESHOLD, plural } from '../../core/src/v2/model.t
 import type { Change } from '../../core/src/v2/model.ts';
 import { defaultOptions, excluded, scanGraph } from '../../graph-health/src/analyze.ts';
 import type { HealthFinding, HealthOptions } from '../../graph-health/src/analyze.ts';
-import { duplicateGroups, emptyUnreferenced, referencingBlocks, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
+import { duplicateGroups, emptyUnreferenced, referencingBlocks, mentionTerms, mergeChanges, oversizedPages, pushHistory, readable, referenceIndex, snippetParts, tagInventory, unlinkedMentions } from './model.ts';
 import type { DuplicateGroup, HistoryEntry, Mention, PageSize } from './model.ts';
 import { dropIgnored, ignoreKey } from './ignore.ts';
 import type { Result } from './ignore.ts';
@@ -258,14 +258,18 @@ function Tags({ ctx, result, rescan }: { ctx: Ctx; result: Result; rescan(): voi
 }
 
 function ChangeLog({ ctx, rescan }: { ctx: Ctx; rescan(): void }) {
-  const [, force] = useState(0);
+  const [busy, setBusy] = useState('');
   const log = ctx.writes.log();
   if (!log.length) return <Empty icon="history" title={ctx.t('还没有修改记录', 'No changes yet')}><p>{ctx.t('通过图谱医生应用的每次修复都会记录在这里，可随时撤销。', 'Every fix applied by Graph Doctor is listed here and can be undone.')}</p></Empty>;
   return <div className="rgd-log">{log.map(r => (
-    <Row key={r.id} actions={<Button small icon="undo" onClick={async () => {
-      const { undone, conflicts } = await ctx.writes.undo(r.id);
-      ctx.toast(conflicts ? ctx.t(`已撤销 ${undone} 项；${conflicts} 个块之后又被编辑过，未改动。`, `Undid ${undone}; ${conflicts} blocks were edited since and were left as they are.`) : ctx.t(`已撤销 ${undone} 项。`, `Undid ${plural(undone, 'change', 'changes')}.`), conflicts ? 'warning' : 'success');
-      force(x => x + 1); rescan();
+    <Row key={r.id} actions={<Button small icon="undo" loading={busy === r.id} disabled={!!busy} onClick={async () => {
+      setBusy(r.id);
+      try {
+        const { undone, conflicts } = await ctx.writes.undo(r.id);
+        ctx.toast(conflicts ? ctx.t(`已撤销 ${undone} 项；${conflicts} 个块之后又被编辑过，未改动。`, `Undid ${undone}; ${conflicts} blocks were edited since and were left as they are.`) : ctx.t(`已撤销 ${undone} 项。`, `Undid ${plural(undone, 'change', 'changes')}.`), conflicts ? 'warning' : 'success');
+      } catch (e) {
+        ctx.toast(ctx.t(`没能全部撤销：${e instanceof Error ? e.message : String(e)}。未撤销的部分仍在记录里。`, `Could not undo everything: ${e instanceof Error ? e.message : String(e)}. What is left stays in the log.`), 'danger');
+      } finally { setBusy(''); rescan(); } // an undo that stopped halfway changed the graph too
     }}>{ctx.t('撤销', 'Undo')}</Button>}>
       <strong className="rgd-log-label">{r.label}</strong><span className="rgd-meta">{new Date(r.at).toLocaleString()} · {ctx.t(`${r.changes.length} 项`, plural(r.changes.length, 'change', 'changes'))}</span>
     </Row>
@@ -276,9 +280,13 @@ function ChangeLog({ ctx, rescan }: { ctx: Ctx; rescan(): void }) {
 /** `build` reads the graph when the item is shown: an earlier fix may have changed the same block. */
 interface QueueItem { key: string; ignores: string[]; kind: string; where: string; whereUid?: string; label: string; build(): Change[]; warning?(): string | undefined; fixes: number }
 
+/** One index per scan: the button's count and the queue ask for it, and ignoring an item keeps the blocks. */
+const indexes = new WeakMap<object, ReturnType<typeof referenceIndex>>();
+const blocksFor = (r: Result, g: DuplicateGroup) => { let index = indexes.get(r.data.blocks); if (!index) indexes.set(r.data.blocks, index = referenceIndex(r.data.blocks)); return index(g); };
+
 export function queueItems(ctx: Ctx, r: Result): QueueItem[] {
   const items: QueueItem[] = [], skip = ignoredTitles(ctx);
-  for (const g of r.duplicates) if (mergeChanges(g, r.data.blocks, skip).length) items.push({ key: ignoreKey.dup(g), ignores: [ignoreKey.dup(g)], kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), build: () => liveMerge(ctx.api, g, skip), warning: () => contentWarning(ctx, g), fixes: g.variants.length });
+  for (const g of r.duplicates) if (mergeChanges(g, blocksFor(r, g), skip).length) items.push({ key: ignoreKey.dup(g), ignores: [ignoreKey.dup(g)], kind: ctx.t('重复写法', 'Duplicate spelling'), where: [g.canonical, ...g.variants].map(p => p.title).join(' · '), whereUid: g.canonical.uid, label: ctx.t(`统一为“${g.canonical.title}”`, `Use “${g.canonical.title}” everywhere`), build: () => liveMerge(ctx.api, g, skip), warning: () => contentWarning(ctx, g), fixes: g.variants.length });
   const brokenByBlock = new Map<string, HealthFinding[]>();
   for (const f of r.findings.filter(f => f.kind === 'invalid-block-reference')) brokenByBlock.set(f.sourceUid ?? f.uid, [...(brokenByBlock.get(f.sourceUid ?? f.uid) ?? []), f]);
   for (const [uid, list] of brokenByBlock) items.push({ key: ignoreKey.finding(list[0]), ignores: list.map(ignoreKey.finding), kind: ctx.t('失效块引用', 'Broken block reference'), where: list[0].sourcePage ?? '', whereUid: uid, label: ctx.t('移除失效块引用', 'Remove broken block references'), build: () => liveBrokenRefs(ctx.api, list.map(f => ({ uid, target: f.target! }))), fixes: list.length });

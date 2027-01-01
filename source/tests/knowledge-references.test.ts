@@ -39,3 +39,13 @@ test('task markers are recognised as checkboxes, not page references', async () 
   assert.equal(taskMarker('see {{[[TODO]]}}'), null);
   assert.equal(taskMarker('[[TODO]] page link'), null);
 });
+
+// Third review of Depot PR #1606: `#node.js` was read as `#node`. Checked in Roam against `:block/refs`.
+test('a bare tag ends where Roam ends it', () => {
+  const tags = (text: string) => extractReferences(text).filter(r => r.kind === 'tag').map(r => r.value);
+  for (const title of ['node.js', 'node.', "node's", 'node’s', 'node/x', 'node:x', 'node\\x', 'node@x', 'node*x', 'node**', 'node__', 'node-x', 'nodeé', 'node日', 'node①', 'node::', '.node', '/node', '-node', '123node']) assert.deepEqual(tags(`see #${title} end`), [title], title);
+  for (const after of [',x', ';x', '!', '?', '"x', '`x', '(x', ')x', '[x', '{x', '<x', '|x', '&x', '=x', '+x', '^^', '~x', '$x', '%x', '，x', '。', '：x', '“x', '…', '—x', '🎉']) assert.deepEqual(tags(`see #node${after}`), ['node'], after);
+  for (const before of ['a', '.', '-', '/', '*', '^', '_', '>', '=', '，', '。', '（', '日', '|', '+', '#']) assert.deepEqual(tags(`w ${before}#node end`), ['node'], before);
+  assert.deepEqual(tags('#a/#b and a#[[c d]]e'), ['a/', 'b', 'c d']);
+  for (const text of ['https://a.example/p#node', 'www.a.example/#node', 'see https://a.example/#/node x', '$$x#node$$', '`#node`', '#🎉node', '#(node)']) assert.deepEqual(tags(text), [], text);
+});

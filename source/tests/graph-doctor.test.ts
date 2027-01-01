@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { duplicateGroups, healthScore, linkMentionChanges, mentionTerms, mergeChanges, removeBlockRef, removeBrokenRefChanges, rewriteReferences, tagInventory, unlinkedMentions, variantKey } from '../packages/graph-doctor/src/model.ts';
+import { duplicateGroups, healthScore, linkMentionChanges, mentionTerms, mergeChanges, referenceIndex, removeBlockRef, removeBrokenRefChanges, rewriteReferences, snippetParts, tagInventory, unlinkedMentions, variantKey } from '../packages/graph-doctor/src/model.ts';
 
 const page = (uid: string, title: string) => ({ uid, title });
 
@@ -228,4 +228,35 @@ test('removing a reference that fills an embed removes the embed', () => {
   assert.equal(removeBlockRef(`{{[[embed-path]]: ((${uid}))}}, then ((${uid}))`, uid), ', then');
   assert.equal(removeBlockRef(`{{[[query]]: {and: [[x]] ((${uid}))}}}`, uid), '{{[[query]]: {and: [[x]] }}}');
   assert.equal(removeBlockRef('{{[[embed]]: ((abcD3fghi))}}', uid), '{{[[embed]]: ((abcD3fghi))}}');
+});
+
+// Third review of Depot PR #1606 (follow-up release).
+test('a title inside an attribute name is not offered, whatever the number of words', () => {
+  for (const text of ['Project Nimbus Status:: active', 'Re: Project Nimbus Status:: active', 'see Project Nimbus Status::active', '{{[[TODO]]}} Project Nimbus Status:: active', '**Project Nimbus Status**:: active']) assert.deepEqual(linkable([text], ['Project Nimbus']), [], text);
+  assert.equal(linkedText('Status:: waiting for Project Nimbus', ['Project Nimbus']), 'Status:: waiting for [[Project Nimbus]]');
+  assert.equal(linkedText('Project Nimbus uses `std::vector`', ['Project Nimbus']), '[[Project Nimbus]] uses `std::vector`');
+});
+
+test('SmartBlocks commands are left alone', () => {
+  for (const text of ['<%SET:name,Ana Lopez%>', '<% INPUT:Who?%%Ana Lopez %>', '<%IF:<%GET:x%>=Ana Lopez%>', '<%J:\nreturn "Ana Lopez"%>', '<%SET:name,Ana Lopez']) assert.deepEqual(linkable([text], ['Ana Lopez']), [], text);
+  assert.equal(linkedText('<%DATE:today%> with Ana Lopez', ['Ana Lopez']), '<%DATE:today%> with [[Ana Lopez]]');
+});
+
+test('tags with punctuation are written in brackets and longer tags are not touched', () => {
+  assert.equal(rewriteReferences('#nodejs and #node.js', 'nodejs', 'Node.js'), '#[[Node.js]] and #node.js');
+  assert.equal(rewriteReferences('#node and #node.js, #node/x', 'node', 'Node'), '#Node and #node.js, #node/x');
+  assert.equal(rewriteReferences('#node.js, #[[node.js]]', 'node.js', 'Node'), '#Node, #Node');
+  assert.equal(rewriteReferences('#[[node]]js and #[[node]].', 'node', 'Node'), '#[[Node]]js and #[[Node]].'); // `#Nodejs` would be another tag
+  assert.equal(rewriteReferences('#a-b #c_d #日本', 'c_d', 'C_D'), '#a-b #C_D #日本');
+  assert.deepEqual(snippetParts('see #Node.js now').map(p => p.text), ['see ', 'Node.js', ' now']);
+});
+
+test('the reference index finds every block a merge changes, without going through all blocks per group', () => {
+  const pages = [page('p00000001', 'Meeting'), page('p00000002', 'meetings'), page('p00000003', 'Empty'), page('p00000004', 'empty')];
+  const texts = ['[[meetings]]', '#meetings', '#[[meetings]]', '[x]([[meetings]])', 'meetings:: y', 'a\n  meetings:: z', '[[[[meetings]] notes]]', '`[[meetings]]`', 'meetings', '[[Meeting]]', '[[empty]] `[[`'];
+  const blocks = texts.map((text, i) => ({ uid: `b${i}`, text, pageUid: i === 8 ? 'p00000002' : 'x' }));
+  const index = referenceIndex(blocks);
+  const groups = duplicateGroups(pages, new Map([['p00000001', 9], ['p00000003', 9]]));
+  for (const g of groups) assert.deepEqual(mergeChanges(g, index(g)), mergeChanges(g, blocks), g.key);
+  assert.ok(index(groups.find(g => g.canonical.title === 'Empty')!).length <= 2);
 });

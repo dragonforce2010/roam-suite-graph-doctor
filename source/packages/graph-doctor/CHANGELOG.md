@@ -1,3 +1,12 @@
+# 1.1.3
+
+- Fixed: a page title at the start of a longer attribute name (`Project Nimbus Status::`) was offered as a link, which would have changed the attribute.
+- Fixed: tags are read as Roam reads them. `#node.js` is its own tag, so merging `node` no longer changes it.
+- A merge writes tags with punctuation in brackets: `#[[Node.js]]`.
+- SmartBlocks commands (`<%…%>`) are left alone when mentions are linked.
+- The review queue opens faster in large graphs with many duplicate spellings.
+- An undo that fails in the change log shows a message. What could not be undone stays in the log.
+
 # 1.1.2
 
 - Fixed: when one title contains another (`Project Nimbus`, `Project Nimbus Launch`), linking mentions garbled the text. Only the longest title is linked now.

@@ -2,7 +2,7 @@
 // Pure functions; Roam reads/writes happen in index.tsx.
 import type { GraphBlock, GraphPage } from '../../core/src/types.ts';
 import type { Change } from '../../core/src/v2/model.ts';
-import { extractReferences, maskNonReferences } from '../../knowledge/src/references.ts';
+import { extractReferences, maskNonReferences, TAG_CHARS } from '../../knowledge/src/references.ts';
 import { BUILTIN_PAGES, isJournal } from '../../graph-health/src/analyze.ts';
 import type { HealthReport } from '../../graph-health/src/analyze.ts';
 
@@ -39,7 +39,9 @@ export function duplicateGroups(pages: readonly GraphPage[], referenceCount: Rea
   return out.sort((a, b) => b.variants.length - a.variants.length || a.key.localeCompare(b.key));
 }
 
-const simpleTag = (title: string) => /^[^\s\[\]#,;!?()"'{}]+$/.test(title) && !/[.:]$/.test(title);
+/** Titles that are safe as a bare `#tag`. Others get brackets: `#Node.js` is easily read as `#Node`. */
+const simpleTag = (title: string) => /^[\p{L}\p{N}_/-]+$/u.test(title);
+const tagChar = new RegExp(`^${TAG_CHARS}`, 'u');
 
 /** Rewrites every reference to page `from` as `to`, keeping its form (link, tag, attribute, alias). */
 export function rewriteReferences(text: string, from: string, to: string): string {
@@ -47,7 +49,7 @@ export function rewriteReferences(text: string, from: string, to: string): strin
   for (const ref of extractReferences(text)) {
     if (ref.kind === 'block' || (ref.exact ?? ref.value) !== from) continue;
     out += text.slice(cursor, ref.start);
-    if (ref.kind === 'tag') out += simpleTag(to) ? `#${to}` : `#[[${to}]]`;
+    if (ref.kind === 'tag') out += simpleTag(to) && !tagChar.test(text.slice(ref.end, ref.end + 2)) ? `#${to}` : `#[[${to}]]`;
     else out += `[[${to}]]`;
     cursor = ref.end;
   }
@@ -97,6 +99,32 @@ export function referencesPage(text: string, title: string): boolean {
 /** Block uids whose text references `title`. */
 export function referencingBlocks(blocks: readonly GraphBlock[], title: string): GraphBlock[] {
   return blocks.filter(b => referencesPage(b.text, title));
+}
+
+/**
+ * One pass over the graph, then per group only the blocks that can matter to its merge: those that
+ * may reference a variant (a superset, `mergeChanges` checks them) and one block of each variant page.
+ */
+export function referenceIndex(blocks: readonly GraphBlock[]): (group: DuplicateGroup) => GraphBlock[] {
+  const byTitle = new Map<string, GraphBlock[]>(), ofPage = new Map<string, GraphBlock>();
+  const bare = new RegExp(`#(${TAG_CHARS}+)`, 'gu');
+  for (const b of blocks) {
+    if (b.pageUid && !ofPage.has(b.pageUid)) ofPage.set(b.pageUid, b);
+    const names = new Set<string>();
+    if (b.text.includes('[[')) {
+      const open: number[] = [];
+      for (const m of b.text.matchAll(/\[\[|\]\]/g)) {
+        if (m[0] === '[[') { open.push(m.index! + 2); continue; }
+        // `[[a]]]]` closes inner titles first; an unmatched `[[` before them must not hide the outer ones.
+        for (const start of open.slice(-6)) { const name = b.text.slice(start, m.index); names.add(name); names.add(name.trim()); }
+        open.pop();
+      }
+    }
+    if (b.text.includes('#')) for (const m of b.text.matchAll(bare)) names.add(m[1]);
+    if (b.text.includes('::')) for (const line of b.text.split('\n')) for (let at = line.indexOf('::'); at >= 0; at = line.indexOf('::', at + 1)) names.add(line.slice(0, at).trimStart());
+    for (const name of names) { const list = byTitle.get(name); if (list) list.push(b); else byTitle.set(name, [b]); }
+  }
+  return group => [...new Set(group.variants.flatMap(v => [...(byTitle.get(v.title) ?? []), ...(ofPage.has(v.uid) ? [ofPage.get(v.uid)!] : [])]))];
 }
 
 /** Merge = point every reference at the canonical title, then remove variant pages that are empty and unused. */
@@ -241,6 +269,7 @@ export function unlinkedMentions(blocks: readonly GraphBlock[], terms: ReadonlyM
 const NOT_PROSE = [
   /```[\s\S]*?(?:```|$)/g, /`[^`]*`/g, // Roam ends a code block right after its last line, and inline code may span lines
   /\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+|www\.\S+/g, /\$\$[\s\S]*?\$\$/g, /[^\s:]+::/g,
+  /^[^\n`]*?::/g, // an attribute: in Roam its name is all the text before the first `::`
   /^\s*:(?:q|hiccup)(?![\w-])[\s\S]*/g, // the whole block is a query or markup
 ];
 /** One flag per UTF-16 unit, like every offset here: true where a link must not be added. */
@@ -250,11 +279,12 @@ function maskOf(text: string): boolean[] {
   const cover = (a: number, z: number) => { for (let i = a; i < z; i++) m[i] = true; };
   for (const r of extractReferences(text)) cover(r.start, r.end);
   for (const re of NOT_PROSE) for (const x of text.matchAll(re)) cover(x.index!, x.index! + x[0].length);
-  // Components nest: `{{[[query]]: {and: {search: Ana} [[x]]}}}`. One that never closes runs to the end.
-  for (let start = text.indexOf('{{'); start >= 0;) {
+  // Components nest: `{{[[query]]: {and: {search: Ana} [[x]]}}}`, and so do SmartBlocks commands:
+  // `<%IF:<%GET:x%>=y%>`. One that never closes runs to the end.
+  for (const [first, open, close] of [['{{', '{', '}'], ['<%', '<%', '%>']]) for (let start = text.indexOf(first); start >= 0;) {
     let depth = 0, end = start;
-    do { if (text[end] === '{') depth++; else if (text[end] === '}') depth--; end++; } while (depth && end < text.length);
-    cover(start, end); start = text.indexOf('{{', end);
+    do { if (text.startsWith(open, end)) { depth++; end += open.length; } else if (text.startsWith(close, end)) { depth--; end += close.length; } else end++; } while (depth && end < text.length);
+    cover(start, end); start = text.indexOf(first, end);
   }
   return m;
 }
@@ -307,7 +337,7 @@ export type SnippetPart = { kind: 'text' | 'page' | 'tag' | 'block' | 'broken' |
 /** Block text as display parts, so rows never show raw `((uid))` or `[[ ]]` markup. */
 export function snippetParts(text: string, broken?: string): SnippetPart[] {
   const out: SnippetPart[] = [];
-  const re = /\{\{\s*(?:\[\[)?(TODO|DONE)(?:\]\])?\s*\}\}|\(\(([\w-]{9})\)\)|#\[\[([^\]]+)\]\]|\[([^\]\n]+)\]\(\[\[[^\]]+\]\]\)|\[\[((?:[^[\]]|\[[^[\]]*\])+)\]\]|#([^\s#\[\](),.;:!?"']+)|\*\*([^*\n]+)\*\*/g;
+  const re = new RegExp(String.raw`\{\{\s*(?:\[\[)?(TODO|DONE)(?:\]\])?\s*\}\}|\(\(([\w\-]{9})\)\)|#\[\[([^\]]+)\]\]|\[([^\]\n]+)\]\(\[\[[^\]]+\]\]\)|\[\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\]|#(${TAG_CHARS}+)|\*\*([^*\n]+)\*\*`, 'gu');
   let cursor = 0;
   const push = (p: SnippetPart) => { const last = out[out.length - 1]; if (p.kind === 'text' && last?.kind === 'text') last.text += p.text; else if (p.text) out.push(p); };
   for (const m of text.matchAll(re)) {

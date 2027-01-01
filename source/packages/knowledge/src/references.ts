@@ -9,6 +9,10 @@ export interface Reference { kind: 'page' | 'tag' | 'block'; value: string; exac
  */
 export const looksLikeWord = (value: string) => value.length === 9 && value.split(/[-_]/).every(part => /^(?:[A-Za-z][a-z]+|[A-Za-z][a-z]{3,}\d{1,2}|[A-Z]{2,}|\d+(?:st|nd|rd|th)?)$/.test(part));
 
+/** What Roam keeps in a bare `#tag` (checked in Roam against `:block/refs`): `#node.js` and `#node.` are tags of their own. */
+export const TAG_CHARS = String.raw`[\p{L}\p{N}\-_/.:'’\\*@]`;
+const BARE_TAG = new RegExp(`${TAG_CHARS}+`, 'uy');
+
 /** Preserve offsets while masking code, escaped punctuation and Markdown URL targets. */
 export function maskNonReferences(text: string): string {
   // JS offsets, rather than Unicode code points, must agree with RegExp.index.
@@ -41,8 +45,11 @@ export function maskNonReferences(text: string): string {
 export function extractReferences(text: string): Reference[] {
   const visible = maskNonReferences(text);
   const refs: Reference[] = [];
+  // Roam starts a tag after any character, except in an address or a formula.
+  let closed: [number, number][] | undefined;
+  const inClosed = (at: number) => (closed ??= [...visible.matchAll(/\$\$[\s\S]*?\$\$|(?:https?:\/\/|www\.)\S+/g)].map((m): [number, number] => [m.index!, m.index! + m[0].length])).some(([a, z]) => at >= a && at < z);
   for (let i = 0; i < visible.length;) {
-    const hash = visible[i] === '#' && (i === 0 || /[\s([{"',;:]/.test(visible[i - 1]));
+    const hash = visible[i] === '#' && (i === 0 || /[\s([{"',;:]/.test(visible[i - 1]) || !inClosed(i));
     const begin = hash ? i + 1 : i;
     if (visible.startsWith('[[', begin)) {
       let depth = 1, cursor = begin + 2;
@@ -66,7 +73,8 @@ export function extractReferences(text: string): Reference[] {
       }
     }
     if (hash) {
-      const tag = visible.slice(i + 1).match(/^[^\s#\[\](){}<>"'`,.;:!?，。；：！？]+/u)?.[0];
+      BARE_TAG.lastIndex = i + 1;
+      const tag = BARE_TAG.exec(text)?.[0];
       if (tag) { refs.push({ kind: 'tag', value: tag, start: i, end: i + 1 + tag.length }); i += tag.length + 1; continue; }
     }
     i++;
